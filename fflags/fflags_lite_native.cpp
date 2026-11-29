@@ -10,6 +10,8 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -17,6 +19,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -64,6 +67,27 @@ static const char* kPresetJson = R"JSON({
 }
 )JSON";
 
+static const char* kAllowedJsonFlags[] = {
+    "DFIntCSGLevelOfDetailSwitchingDistance",
+    "DFIntCSGLevelOfDetailSwitchingDistanceL12",
+    "DFIntCSGLevelOfDetailSwitchingDistanceL23",
+    "DFIntCSGLevelOfDetailSwitchingDistanceL34",
+    "FFlagHandleAltEnterFullscreenManually",
+    "DFFlagTextureQualityOverrideEnabled",
+    "DFIntTextureQualityOverride",
+    "FIntDebugForceMSAASamples",
+    "DFFlagDisableDPIScale",
+    "FFlagDebugGraphicsPreferD3D11",
+    "FFlagDebugSkyGray",
+    "DFFlagDebugPauseVoxelizer",
+    "DFIntDebugFRMQualityLevelOverride",
+    "FIntFRMMaxGrassDistance",
+    "FIntFRMMinGrassDistance",
+    "FFlagDebugGraphicsPreferVulkan",
+    "FFlagDebugGraphicsPreferOpenGL",
+    "FIntGrassMovementReducedMotionFactor"
+};
+
 struct LiveFlag {
     const char* name;
     const char* type;
@@ -72,9 +96,16 @@ struct LiveFlag {
 
 // Not allowlisted for ClientAppSettings.json, so they live only in memory.
 static const LiveFlag kLiveFlags[] = {
-    {"FFlagGameBasicSettingsFramerateCap5",   "bool", 0},
-    {"DFIntTaskSchedulerTargetFps",           "int",  9999},
-    {"DFIntApplicationFrameRate",             "int",  9999},
+    {"FFlagGameBasicSettingsFramerateCap5",      "bool", 0},
+    {"FFlagApplicationFrameRateClampToDisplay",  "bool", 0},
+    {"FFlagMovePrerender",                       "bool", 1},
+    {"FFlagMovePrerenderV2",                     "bool", 1},
+    {"FFlagDebugCheckRenderThreading",           "bool", 1},
+    {"FFlagDebugForceFSMCPULightCulling",        "bool", 1},
+    {"FFlagDebugGraphicsDisableDirect3D11",      "bool", 0},
+    {"DFIntTaskSchedulerTargetFps",              "int",  9999},
+    {"DFIntApplicationFrameRate",                "int",  9999},
+    {"FIntTaskSchedulerThreadMin",               "int",  2400},
 };
 
 std::string lower(std::string s) {
@@ -270,6 +301,29 @@ std::string stripPrefix(const std::string& name) {
     return name;
 }
 
+bool isAllowedJsonFlag(const std::string& name) {
+    for (const char* allowed : kAllowedJsonFlags) if (name == allowed) return true;
+    return false;
+}
+
+bool validJsonValue(const Flag& f) {
+    const std::string v = lower(trim(f.value));
+    if (f.name.rfind("DFFlag", 0) == 0 || f.name.rfind("SFFlag", 0) == 0 ||
+        f.name.rfind("FFlag", 0) == 0 || f.name.rfind("GFFlag", 0) == 0) {
+        return v == "true" || v == "false";
+    }
+    if (f.name.rfind("DFInt", 0) == 0 || f.name.rfind("SFInt", 0) == 0 ||
+        f.name.rfind("FInt", 0) == 0 || f.name.rfind("DFLog", 0) == 0 ||
+        f.name.rfind("FLog", 0) == 0) {
+        if (v.empty()) return false;
+        size_t start = v[0] == '-' ? 1 : 0;
+        if (start == v.size()) return false;
+        for (size_t i = start; i < v.size(); i++) if (!std::isdigit((unsigned char)v[i])) return false;
+        return true;
+    }
+    return !v.empty();
+}
+
 std::string fetchDump(std::string& out, std::string& urlUsed) {
     static const char* urls[] = {
         "https://offsets.imtheo.lol/FFlags.hpp",
@@ -332,6 +386,28 @@ RvaMap parseRvas(const std::string& dump) {
         out.byClean[stripPrefix(name)] = rva;
         out.count++;
         pos = h;
+    }
+    return out;
+}
+
+std::vector<Flag> validatePreset(const std::vector<Flag>& flags, const RvaMap& map,
+                                 std::vector<std::string>& lines) {
+    std::vector<Flag> out;
+    for (const auto& f : flags) {
+        if (!isAllowedJsonFlag(f.name)) {
+            lines.push_back("[flag] IGNORADO " + f.name + " (fuera del allowlist)");
+            continue;
+        }
+        if (!map.byClean.count(stripPrefix(f.name))) {
+            lines.push_back("[flag] IGNORADO " + f.name + " (no existe en dump)");
+            continue;
+        }
+        if (!validJsonValue(f)) {
+            lines.push_back("[flag] IGNORADO " + f.name + " (valor invalido)");
+            continue;
+        }
+        lines.push_back("[flag] VALIDA " + f.name + "=" + f.value);
+        out.push_back(f);
     }
     return out;
 }
@@ -497,32 +573,111 @@ bool writeRemote(HANDLE proc, uintptr_t address, const void* data, size_t size, 
     return false;
 }
 
-int applyLiveFlags(const ClientInfo& client, const RvaMap& map, std::vector<std::string>& lines) {
+std::vector<Flag> builtInLiveFlags() {
+    std::vector<Flag> out;
+    for (const auto& f : kLiveFlags) {
+        if (std::string(f.type) == "bool") out.push_back({f.name, f.value ? "True" : "False"});
+        else out.push_back({f.name, std::to_string(f.value)});
+    }
+    return out;
+}
+
+std::vector<Flag> loadLivePreset(bool& embedded) {
+    std::wstring path = exeDir() + L"\\fflags_live_fuerte.json";
+    std::string body = readTextFile(path);
+    if (body.find("DFIntTaskSchedulerTargetFps") != std::string::npos) {
+        embedded = false;
+        return parseFlags(body);
+    }
+    embedded = true;
+    return builtInLiveFlags();
+}
+
+bool flagBytes(const Flag& f, std::vector<unsigned char>& bytes) {
+    const std::string v = lower(trim(f.value));
+    if (f.name.rfind("DFFlag", 0) == 0 || f.name.rfind("SFFlag", 0) == 0 ||
+        f.name.rfind("FFlag", 0) == 0 || f.name.rfind("GFFlag", 0) == 0) {
+        if (v != "true" && v != "false" && v != "0" && v != "1") return false;
+        unsigned char bit = (v == "true" || v == "1") ? 1 : 0;
+        bytes.assign(1, bit);
+        return true;
+    }
+    if (f.name.rfind("DFInt", 0) == 0 || f.name.rfind("SFInt", 0) == 0 ||
+        f.name.rfind("FInt", 0) == 0 || f.name.rfind("DFLog", 0) == 0 ||
+        f.name.rfind("FLog", 0) == 0) {
+        char* end = nullptr;
+        long value = std::strtol(v.c_str(), &end, 10);
+        if (!end || *end != '\0') return false;
+        int32_t num = (int32_t)value;
+        bytes.assign(sizeof(num), 0);
+        std::memcpy(bytes.data(), &num, sizeof(num));
+        return true;
+    }
+    if (f.name.rfind("DFFloat", 0) == 0 || f.name.rfind("SFFloat", 0) == 0 ||
+        f.name.rfind("FFloat", 0) == 0) {
+        char* end = nullptr;
+        float value = std::strtof(v.c_str(), &end);
+        if (!end || *end != '\0') return false;
+        bytes.assign(sizeof(value), 0);
+        std::memcpy(bytes.data(), &value, sizeof(value));
+        return true;
+    }
+    return false;
+}
+
+bool writeVerified(HANDLE proc, uintptr_t address, const std::vector<unsigned char>& bytes,
+                   std::string& method) {
+    std::vector<unsigned char> readback(bytes.size(), 0);
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (!writeRemote(proc, address, bytes.data(), bytes.size(), method)) continue;
+        SIZE_T got = 0;
+        if (ReadProcessMemory(proc, (LPCVOID)address, readback.data(), readback.size(), &got) &&
+            got == bytes.size() && std::equal(readback.begin(), readback.end(), bytes.begin())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int applyFlagList(const ClientInfo& client, const RvaMap& map, const std::vector<Flag>& flags,
+                  std::vector<std::string>& lines) {
     if (!client.pid || !client.base) { lines.push_back("live: Roblox no está corriendo"); return 0; }
-    HANDLE proc = OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION, FALSE, client.pid);
+    HANDLE proc = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION |
+                              PROCESS_QUERY_INFORMATION, FALSE, client.pid);
     if (!proc) { lines.push_back("live: OpenProcess falló " + std::to_string(GetLastError())); return 0; }
     int ok = 0;
-    for (const auto& f : kLiveFlags) {
+    std::unordered_set<std::string> seen;
+    for (const auto& f : flags) {
+        if (!seen.insert(f.name).second) continue;
         auto it = map.byClean.find(stripPrefix(f.name));
-        if (it == map.byClean.end()) { lines.push_back(std::string("live SKIP ") + f.name + " (sin RVA)"); continue; }
+        if (it == map.byClean.end()) {
+            lines.push_back(std::string("live SKIP ") + f.name + " (sin RVA)");
+            continue;
+        }
+        std::vector<unsigned char> bytes;
+        if (!flagBytes(f, bytes)) {
+            lines.push_back(std::string("live SKIP ") + f.name + " (valor no escribible)");
+            continue;
+        }
         uintptr_t addr = client.base + it->second;
         std::string method;
-        bool wrote = false;
-        if (std::string(f.type) == "bool") {
-            unsigned char v = f.value ? 1 : 0;
-            wrote = writeRemote(proc, addr, &v, 1, method);
-        } else {
-            int32_t v = (int32_t)f.value;
-            wrote = writeRemote(proc, addr, &v, 4, method);
-        }
-        char line[256];
-        std::snprintf(line, sizeof(line), "live %s %s @0x%llx (%s)",
-            wrote ? "OK" : "FAIL", f.name, (unsigned long long)addr, wrote ? method.c_str() : "protected");
+        bool wrote = writeVerified(proc, addr, bytes, method);
+        char line[320];
+        std::snprintf(line, sizeof(line), "live %s %s=%s @0x%llx (%s)",
+            wrote ? "OK" : "FAIL", f.name.c_str(), f.value.c_str(), (unsigned long long)addr,
+            wrote ? method.c_str() : "protected");
         lines.push_back(line);
         if (wrote) ok++;
     }
     CloseHandle(proc);
     return ok;
+}
+
+int applyLiveFlags(const ClientInfo& client, const RvaMap& map, const std::vector<Flag>& strongFlags,
+                   const std::vector<Flag>& userFlags, std::vector<std::string>& lines) {
+    std::vector<Flag> all = strongFlags;
+    all.insert(all.end(), userFlags.begin(), userFlags.end());
+    return applyFlagList(client, map, all, lines);
 }
 
 HWND g_hwnd = nullptr;
@@ -586,8 +741,8 @@ LRESULT CALLBACK buttonProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR,
 
 DWORD WINAPI injectThread(LPVOID) {
     bool embedded = false;
-    std::vector<Flag> flags = loadPreset(embedded);
-    postLog("[preset] " + std::to_string(flags.size()) + " flags allowlist " + (embedded ? "(interno)" : "(json)"));
+    std::vector<Flag> loaded = loadPreset(embedded);
+    postLog("[preset] " + std::to_string(loaded.size()) + " flags cargados " + (embedded ? "(interno)" : "(json)"));
 
     ClientInfo client = findClient();
     if (client.pid) {
@@ -596,6 +751,29 @@ DWORD WINAPI injectThread(LPVOID) {
             client.version.empty() ? "desconocida" : client.version.c_str(), wideToUtf8(client.exePath).c_str());
         postLog(buf);
     } else postLog("[client] Roblox no corriendo; se escribe la ultima version instalada");
+
+    std::string dump, url;
+    std::string err = fetchDump(dump, url);
+    if (!err.empty()) {
+        postLog("[offsets] error: " + err);
+        g_status = "error - revisa el log";
+        PostMessageW(g_hwnd, WM_DONE, 0, 0);
+        return 0;
+    }
+    RvaMap map = parseRvas(dump);
+    std::string dv = dumpVersion(dump);
+    postLog("[offsets] " + url + " build=" + dv + " rvas=" + std::to_string(map.count));
+
+    std::vector<std::string> flagLines;
+    std::vector<Flag> flags = validatePreset(loaded, map, flagLines);
+    for (const auto& line : flagLines) postLog(line);
+    postLog("[flags] " + std::to_string(flags.size()) + "/" + std::to_string(loaded.size()) + " buenas - se escriben esas");
+    if (flags.empty()) {
+        postLog("[error] no quedaron flags validas");
+        g_status = "error - revisa el log";
+        PostMessageW(g_hwnd, WM_DONE, 0, 0);
+        return 0;
+    }
 
     std::wstring vdir = chosenVersionDir(client);
     if (vdir.empty()) {
@@ -607,7 +785,6 @@ DWORD WINAPI injectThread(LPVOID) {
     postLog("[version] " + wideToUtf8(vdir));
 
     int writes = 0;
-    std::string err;
     std::wstring p1 = writeSettingsAt(vdir, flags, err);
     if (!p1.empty()) { postLog("[json] " + wideToUtf8(p1)); writes++; } else postLog("[error] " + err);
     std::wstring p2 = writeSettingsAt(fs::path(localAppData()) / "Roblox" / "", flags, err);
@@ -616,28 +793,22 @@ DWORD WINAPI injectThread(LPVOID) {
     if (!unlockFramerateCap(err)) postLog("[fps] error: " + err);
     else postLog("[fps] " + err);
 
-    std::string dump, url;
-    err = fetchDump(dump, url);
-    if (!err.empty()) {
-        postLog("[offsets] error: " + err);
-        g_status = "error - revisa el log";
-        PostMessageW(g_hwnd, WM_DONE, 0, 0);
-        return 0;
-    }
-    RvaMap map = parseRvas(dump);
-    std::string dv = dumpVersion(dump);
-    postLog("[offsets] " + url + " build=" + dv + " rvas=" + std::to_string(map.count));
+    bool liveEmbedded = false;
+    std::vector<Flag> liveFlags = loadLivePreset(liveEmbedded);
+    postLog("[live-preset] " + std::to_string(liveFlags.size()) + " flags potentes " + (liveEmbedded ? "(interno)" : "(json)"));
 
     int liveApplied = -1;
+    std::vector<Flag> liveTargets = liveFlags;
+    liveTargets.insert(liveTargets.end(), loaded.begin(), loaded.end());
     if (!client.pid || !client.base) {
         postLog("[live] OMITIDO: Roblox no esta corriendo; abre Roblox y vuelve a INYECTAR");
     } else if (client.version.empty() || dv != client.version) {
         postLog("[live] OMITIDO: dump " + dv + " != cliente " + (client.version.empty() ? "desconocido" : client.version));
     } else {
         std::vector<std::string> lines;
-        liveApplied = applyLiveFlags(client, map, lines);
+        liveApplied = applyLiveFlags(client, map, liveFlags, loaded, lines);
         for (const auto& line : lines) postLog(line);
-        postLog("[live] " + std::to_string(liveApplied) + "/" + std::to_string(sizeof(kLiveFlags) / sizeof(kLiveFlags[0])) + " bypass aplicados");
+        postLog("[live] " + std::to_string(liveApplied) + "/" + std::to_string(liveTargets.size()) + " bypass aplicados y verificados");
     }
 
     if (writes && liveApplied > 0) g_status = "listo - JSON + live aplicados";
@@ -750,14 +921,19 @@ int selftest() {
     std::string err = fetchDump(dump, url);
     if (!err.empty()) { std::printf("SELFTEST_FAIL %s\n", err.c_str()); return 2; }
     RvaMap map = parseRvas(dump);
-    size_t jsonInDump = 0;
-    for (const auto& f : flags) if (map.byClean.count(stripPrefix(f.name))) jsonInDump++;
+    std::vector<std::string> ignored;
+    size_t allowlisted = 0;
+    for (const auto& f : flags) if (isAllowedJsonFlag(f.name)) allowlisted++;
+    size_t valid = validatePreset(flags, map, ignored).size();
+    bool liveEmbedded = false;
+    auto liveFlags = loadLivePreset(liveEmbedded);
     size_t liveInDump = 0;
-    for (const auto& f : kLiveFlags) if (map.byClean.count(stripPrefix(f.name))) liveInDump++;
+    for (const auto& f : liveFlags) if (map.byClean.count(stripPrefix(f.name))) liveInDump++;
     ClientInfo c = findClient();
-    std::printf("SELFTEST_OK build=%s url=%s rvas=%zu allowlist=%zu/%zu live=%zu/%zu client_pid=%lu\n",
-        dumpVersion(dump).c_str(), url.c_str(), map.count, jsonInDump, flags.size(),
-        liveInDump, sizeof(kLiveFlags) / sizeof(kLiveFlags[0]), (unsigned long)c.pid);
+    std::printf("SELFTEST_OK build=%s url=%s rvas=%zu allowlist=%zu/%zu validas=%zu/%zu live=%zu/%zu client_pid=%lu\n",
+        dumpVersion(dump).c_str(), url.c_str(), map.count, allowlisted, flags.size(), valid, flags.size(),
+        liveInDump, liveFlags.size(), (unsigned long)c.pid);
+    for (const auto& line : ignored) std::printf("%s\n", line.c_str());
     return 0;
 }
 

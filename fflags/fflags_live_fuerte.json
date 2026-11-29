@@ -1,0 +1,12 @@
+{
+  "FFlagGameBasicSettingsFramerateCap5": "False",
+  "FFlagApplicationFrameRateClampToDisplay": "False",
+  "FFlagMovePrerender": "True",
+  "FFlagMovePrerenderV2": "True",
+  "FFlagDebugCheckRenderThreading": "True",
+  "FFlagDebugForceFSMCPULightCulling": "True",
+  "FFlagDebugGraphicsDisableDirect3D11": "False",
+  "DFIntTaskSchedulerTargetFps": "9999",
+  "DFIntApplicationFrameRate": "9999",
+  "FIntTaskSchedulerThreadMin": "2400"
+}
