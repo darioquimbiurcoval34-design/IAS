@@ -599,6 +599,16 @@ local function BuildUI()
     STATE.Root = root
     Corner(root, 18)
     Stroke(root, RED, 2, 0.1)
+    New('ImageLabel', {
+        Name = 'BackgroundImage',
+        Image = 'rbxassetid://90221964912586',
+        ScaleType = Enum.ScaleType.Crop,
+        ImageTransparency = 0.72,
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 1, 0),
+        Position = UDim2.new(0, 0, 0, 0),
+        ZIndex = 0,
+    }, root)
 
     New('TextLabel', {
         Name = 'Title',

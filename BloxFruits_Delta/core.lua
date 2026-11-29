@@ -503,6 +503,45 @@ function Core.Start(data, ui, platform, overrides)
         end
     end
 
+    local function AutoClick()
+        pcall(function()
+            local modules = ReplicatedStorage:FindFirstChild('Modules')
+            local net = modules and modules:FindFirstChild('Net')
+            local registerAttack = net and net:FindFirstChild('RE/RegisterAttack')
+            local registerHit = net and net:FindFirstChild('RE/RegisterHit')
+            local shootGun = net and net:FindFirstChild('RE/ShootGunEvent')
+            if not registerAttack or not registerHit then
+                return
+            end
+            local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass('Tool')
+            if not tool then
+                return
+            end
+            local root = RootPart()
+            if not root then
+                return
+            end
+            for _, enemy in ipairs(Workspace:FindFirstChild('Enemies'):GetChildren()) do
+                local hrp = enemy:FindFirstChild('HumanoidRootPart')
+                local hum = enemy:FindFirstChildOfClass('Humanoid')
+                if hrp and hum and hum.Health > 0 then
+                    local distance = (hrp.Position - root.Position).Magnitude
+                    if distance <= (Config.KillRadius or 55) then
+                        pcall(function()
+                            registerAttack:FireServer(0.125)
+                            registerHit:FireServer(hrp, {})
+                        end)
+                        if tool.ToolTip == 'Gun' and shootGun then
+                            pcall(function()
+                                shootGun:FireServer(hrp.Position, { [1] = hrp })
+                            end)
+                        end
+                    end
+                end
+            end
+        end)
+    end
+
     local function ClearNoClip()
         if not CharacterAlive() then
             return
@@ -1000,6 +1039,7 @@ function Core.Start(data, ui, platform, overrides)
                 TweenToCF(cf, Config.FarmDistance)
                 task.wait(0.12)
                 AttackBurst()
+                AutoClick()
             end
         elseif quest and (Config.AutoFarm or Config.AutoQuest) then
             if Config.AutoQuest and os.clock() - LastQuestRequest > 5 then
@@ -1011,6 +1051,7 @@ function Core.Start(data, ui, platform, overrides)
             TweenToPosition(quest.mob, Config.FarmDistance)
             task.wait(0.2)
             AttackBurst()
+            AutoClick()
             if Config.HopOnEmpty and os.clock() - LastEnemySeen > 12 then
                 MaybeHop('farm target missing')
             end
@@ -1034,6 +1075,7 @@ function Core.Start(data, ui, platform, overrides)
                 TweenToCF(cf, Config.FarmDistance)
                 task.wait(0.12)
                 AttackBurst()
+                AutoClick()
             end
         else
             local position = NearestBossPosition()
@@ -1284,6 +1326,13 @@ function Core.Start(data, ui, platform, overrides)
             RequestHop('ui request')
         elseif name == 'ScanTargets' then
             ScanTargets()
+        elseif name == 'RunHopFile' then
+            if type(_G.COKEHUB_SERVER_HOP) ~= 'table' then
+                Notify('Hop runtime is not loaded')
+            else
+                RequestHop('run hop file')
+                Notify('Hop file running')
+            end
         elseif name == 'AutoHopOn' then
             SetHopAuto(true)
         elseif name == 'AutoHopOff' or name == 'StopHop' then

@@ -277,6 +277,16 @@ function UI.Build(config, callbacks, platform, data)
     State.Root = Root
     Corner(Root, 22)
     Stroke(Root, theme.Accent, 1.5, 0.45)
+    New('ImageLabel', {
+        Name = 'BackgroundImage',
+        Image = ONLY_IMAGE_ID,
+        ScaleType = Enum.ScaleType.Crop,
+        ImageTransparency = 0.62,
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 1, 0),
+        Position = UDim2.new(0, 0, 0, 0),
+        ZIndex = 0,
+    }, Root)
     New('UIScale', { Scale = scale }, Root)
 
     New('Frame', {
@@ -871,6 +881,7 @@ function UI.Build(config, callbacks, platform, data)
     AddStepper(HopPage, 'Max attempts', 'MaxHopAttempts', 1, 30, 1)
     AddButton(HopPage, 'Hop Now', 'HopNow', true)
     AddButton(HopPage, 'Scan Targets', 'ScanTargets')
+    AddButton(HopPage, 'RUN Hop File', 'RunHopFile', true)
     AddButton(HopPage, 'Auto Hop ON', 'AutoHopOn')
     AddButton(HopPage, 'Auto Hop OFF', 'AutoHopOff')
     AddButton(HopPage, 'Stop Hop', 'StopHop', true)
