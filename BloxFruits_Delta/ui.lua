@@ -873,6 +873,7 @@ function UI.Build(config, callbacks, platform, data)
     AddButton(MainPage, 'Save Config', 'SaveConfig')
     AddButton(MainPage, 'Go Quest NPC', 'GoQuestNPC')
     AddButton(MainPage, 'Start Quest Now', 'StartQuestNow')
+    AddButton(MainPage, 'Diagnostics', 'Diagnostics')
     AddButton(MainPage, 'Stop All', 'StopAll', true)
 
     AddSection(HopPage, 'SERVER HOP + SCAN')

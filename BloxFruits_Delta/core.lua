@@ -116,6 +116,9 @@ function Core.Start(data, ui, platform, overrides)
     local Highlights = {}
     local StatusLabelText = 'Status: booting'
     local CurrentTween = nil
+    local TravelCarrier = nil
+    local TravelCarrierConnection = nil
+    local TravelActive = false
     local Stopping = false
     local Hopping = false
     local Busy = false
@@ -125,7 +128,10 @@ function Core.Start(data, ui, platform, overrides)
     local HopAttempts = 0
     local ActiveQuestKey = nil
     local QuestStage = 'npc'
-    local LastQuestRequest = 0
+    local QuestDiagnostic = ''
+    local LastQuestAction = 'boot'
+    local LastQuestActionAt = os.clock()
+    local LastQuestRequest = -1e9
     local LastScanPush = 0
     local SubmergedTraveling = false
     local SubmergedTraveled = false
@@ -148,6 +154,15 @@ function Core.Start(data, ui, platform, overrides)
         ClearTable(Connections)
     end
 
+    local function SetQuestAction(text)
+        local detail = tostring(text)
+        if QuestDiagnostic ~= '' then
+            detail = QuestDiagnostic .. ' | ' .. detail
+        end
+        LastQuestAction = detail
+        LastQuestActionAt = os.clock()
+    end
+
     local function Notify(text)
         local now = os.clock()
         if now - LastNotify < 0.12 then
@@ -165,8 +180,8 @@ function Core.Start(data, ui, platform, overrides)
     end
 
     local DefaultConfig = {
-        Master = false,
-        AutoFarm = false,
+        Master = true,
+        AutoFarm = true,
         AutoQuest = true,
         AutoStats = false,
         AutoBoss = false,
@@ -201,6 +216,8 @@ function Core.Start(data, ui, platform, overrides)
         KillRadius = 45,
         WalkSpeed = 16,
         JumpPower = 50,
+        TravelCarrier = true,
+        CartoonTeleport = false,
         HopDelay = 10,
         MaxHopAttempts = 8,
         Theme = 'Anime',
@@ -273,6 +290,14 @@ function Core.Start(data, ui, platform, overrides)
 
     LoadConfig()
 
+    local function ApplyBootDefaults()
+        if not overrides or overrides.Master == nil then Config.Master = true end
+        if not overrides or overrides.AutoFarm == nil then Config.AutoFarm = true end
+        if not overrides or overrides.AutoQuest == nil then Config.AutoQuest = true end
+    end
+
+    ApplyBootDefaults()
+
     local QUEST_TABLE = data.QUEST_TABLE or {}
     local BOSS_TABLE = data.BOSS_TABLE or {}
     local ENTRANCES = data.ENTRANCES or {}
@@ -282,10 +307,39 @@ function Core.Start(data, ui, platform, overrides)
     local CommF_ = RemotesFolder and RemotesFolder:FindFirstChild('CommF_')
     local StatsRemote = RemotesFolder and RemotesFolder:FindFirstChild('Stats')
 
+    local function FindRemoteByName(name)
+        local remotes = ReplicatedStorage:FindFirstChild('Remotes')
+        local direct = remotes and remotes:FindFirstChild(name)
+            or ReplicatedStorage:FindFirstChild(name)
+        if direct then
+            return direct
+        end
+        local ok, descendants = pcall(function()
+            return ReplicatedStorage:GetDescendants()
+        end)
+        if not ok or not descendants then
+            return nil
+        end
+        local scanned = 0
+        for _, instance in ipairs(descendants) do
+            scanned = scanned + 1
+            if scanned > 320 then
+                break
+            end
+            if instance.Name == name then
+                return instance
+            end
+        end
+        return nil
+    end
+
     local function RefreshRemotes()
         RemotesFolder = ReplicatedStorage:FindFirstChild('Remotes')
-        CommF_ = RemotesFolder and RemotesFolder:FindFirstChild('CommF_')
-        StatsRemote = RemotesFolder and RemotesFolder:FindFirstChild('Stats')
+        CommF_ = FindRemoteByName('CommF_')
+        StatsRemote = FindRemoteByName('Stats')
+        if CommF_ and RemotesFolder and CommF_.Parent ~= RemotesFolder then
+            RemotesFolder = CommF_.Parent
+        end
         return CommF_ ~= nil
     end
 
@@ -358,7 +412,20 @@ function Core.Start(data, ui, platform, overrides)
         return tonumber(GetDataValue('StatPoint', 0)) or 0
     end
 
+    local SEA_BY_PLACE = {
+        [2753915549] = 1,
+        [85211729168715] = 1,
+        [4442272183] = 2,
+        [79091703265657] = 2,
+        [7449423635] = 3,
+        [100117331123089] = 3,
+    }
+
     local function GetSea()
+        local fromPlace = SEA_BY_PLACE[game.PlaceId]
+        if fromPlace then
+            return fromPlace
+        end
         local ok, result = pcall(function()
             local world = Workspace:FindFirstChild('_WorldOrigin')
             local locations = world and world:FindFirstChild('Locations')
@@ -418,40 +485,120 @@ function Core.Start(data, ui, platform, overrides)
         return fallback or QUEST_TABLE[#QUEST_TABLE]
     end
 
+    local function FindChildByNames(instance, names)
+        if not instance then
+            return nil
+        end
+        for _, name in ipairs(names) do
+            local child = instance:FindFirstChild(name)
+            if child then
+                return child
+            end
+        end
+        return nil
+    end
+
+    local function FindDescendantByNames(instance, names, limit)
+        if not instance then
+            return nil
+        end
+        local cap = limit or 180
+        local scanned = 0
+        local stack = { instance }
+        while #stack > 0 and scanned < cap do
+            local current = table.remove(stack)
+            for _, name in ipairs(names) do
+                if current.Name == name then
+                    return current
+                end
+            end
+            local ok, children = pcall(function() return current:GetChildren() end)
+            if ok and children then
+                for _, child in ipairs(children) do
+                    scanned = scanned + 1
+                    if scanned > cap then break end
+                    table.insert(stack, child)
+                end
+            end
+        end
+        return nil
+    end
+
     local function QuestGui()
         local playerGui = LocalPlayer:FindFirstChild('PlayerGui')
-        local main = playerGui and playerGui:FindFirstChild('Main')
-        return main and main:FindFirstChild('Quest') or nil
+        if not playerGui then
+            return nil, 'PlayerGui missing'
+        end
+        local main = playerGui:FindFirstChild('Main')
+        local candidates = {
+            { main and main:FindFirstChild('Quest'), 'Main.Quest' },
+            { playerGui:FindFirstChild('Quest'), 'PlayerGui.Quest' },
+            { playerGui:FindFirstChild('QuestGui'), 'PlayerGui.QuestGui' },
+            { main and main:FindFirstChild('QuestGui'), 'Main.QuestGui' },
+        }
+        for _, entry in ipairs(candidates) do
+            if entry[1] then
+                return entry[1], entry[2]
+            end
+        end
+        local found = FindDescendantByNames(main or playerGui, { 'Quest', 'QuestGui' }, 220)
+        if found then
+            return found, 'descendant:' .. tostring(found.Name)
+        end
+        return nil, 'quest GUI not found'
     end
 
     local function QuestState(questGui)
         local visible = false
         local title = ''
+        local source = 'none'
         if not questGui then
-            return visible, title
+            return visible, title, source
         end
         pcall(function()
-            visible = questGui.Visible == true
+            if questGui.Visible ~= nil then
+                visible = questGui.Visible == true
+            elseif questGui.Enabled ~= nil then
+                visible = questGui.Enabled == true
+            end
         end)
-        local container = questGui:FindFirstChild('Container')
-        local titleLabel = container and container:FindFirstChild('QuestTitle')
-        titleLabel = titleLabel and titleLabel:FindFirstChild('Title')
+        local container = FindChildByNames(questGui, { 'Container' })
+        if container then
+            pcall(function()
+                if container.Visible == false then
+                    visible = false
+                end
+            end)
+        end
+        local questTitle = FindChildByNames(container or questGui, { 'QuestTitle' })
+        local titleLabel = FindChildByNames(questTitle or container or questGui, { 'Title', 'TextLabel' })
+        if not titleLabel or titleLabel.Text == nil then
+            titleLabel = FindDescendantByNames(questTitle or container or questGui, { 'Title' }, 60)
+        end
         if titleLabel then
             pcall(function()
                 title = tostring(titleLabel.Text or '')
+                source = titleLabel.GetFullName and tostring(titleLabel:GetFullName()) or 'title'
             end)
         end
-        return visible, title
+        return visible, title, source
     end
 
     local function QuestMatches(quest, title)
         if not quest or type(title) ~= 'string' or title == '' then
             return false
         end
-        local candidates = { quest.mon, quest.n }
+        local normalizedTitle = title:gsub('%s*%b()%s*', ' '):gsub('%s+', ' ')
+        local candidates = { quest.mon, quest.n, quest.m }
         for _, name in ipairs(candidates) do
-            if name and name ~= '' and string.find(title, name, 1, true) then
-                return true
+            if type(name) == 'string' and name ~= '' then
+                local wanted = name:gsub('%s*%[Lv%.%s*%d+%]%s*$', '')
+                if string.find(normalizedTitle, wanted, 1, true) then
+                    return true
+                end
+                if wanted:sub(-1) == 's' and string.find(normalizedTitle, wanted:sub(1, -2), 1, true) then
+                    return true
+                end
             end
         end
         return false
@@ -545,11 +692,80 @@ function Core.Start(data, ui, platform, overrides)
         return best or fallback
     end
 
+    local function DeactivateTravelCarrier()
+        TravelActive = false
+        local root = RootPart()
+        if TravelCarrier and root and TravelCarrier.Parent then
+            pcall(function() TravelCarrier.CFrame = root.CFrame end)
+        end
+    end
+
     local function StopTween()
         if CurrentTween then
             pcall(function() CurrentTween:Cancel() end)
             CurrentTween = nil
         end
+        DeactivateTravelCarrier()
+    end
+
+    local function DestroyTravelCarrier()
+        DeactivateTravelCarrier()
+        if TravelCarrierConnection then
+            pcall(function() TravelCarrierConnection:Disconnect() end)
+            TravelCarrierConnection = nil
+        end
+        if TravelCarrier then
+            pcall(function() TravelCarrier:Destroy() end)
+            TravelCarrier = nil
+        end
+    end
+
+    local function EnsureTravelCarrier()
+        if Config.TravelCarrier == false then
+            return nil
+        end
+        if TravelCarrier and TravelCarrier.Parent then
+            return TravelCarrier
+        end
+        local ok, part = pcall(function()
+            local carrier = Instance.new('Part')
+            carrier.Name = 'COKEHUB_BF_TRAVEL'
+            carrier.Size = Vector3.new(1, 1, 1)
+            carrier.Anchored = true
+            carrier.CanCollide = false
+            carrier.CanTouch = false
+            carrier.Transparency = 1
+            carrier.CFrame = CFrame.new(0, 0, 0)
+            carrier.Parent = Workspace
+            return carrier
+        end)
+        if not ok or not part then
+            SetQuestAction('Travel carrier blocked: ' .. tostring(part))
+            return nil
+        end
+        TravelCarrier = part
+        if not TravelCarrierConnection then
+            TravelCarrierConnection = Connect(RunService.Heartbeat, function()
+                local root = RootPart()
+                if not root or not TravelCarrier or not TravelCarrier.Parent then
+                    return
+                end
+                if not TravelActive then
+                    if (root.Position - TravelCarrier.Position).Magnitude > 400 then
+                        pcall(function() TravelCarrier.CFrame = root.CFrame end)
+                    end
+                    return
+                end
+                pcall(function()
+                    root.Anchored = false
+                    if root.AssemblyLinearVelocity then
+                        root.AssemblyLinearVelocity = V3(0, 0, 0)
+                    end
+                    root.CFrame = TravelCarrier.CFrame
+                end)
+            end)
+        end
+        return TravelCarrier
     end
 
     local function RequestEntranceNear(position)
@@ -583,15 +799,38 @@ function Core.Start(data, ui, platform, overrides)
         local goal = CFrame.new(goalPosition, lookAt)
         local root = RootPart()
         local distance = (root.Position - goalPosition).Magnitude
+        SetQuestAction(string.format('Tween %.1f carrier=%s', distance, Config.TravelCarrier and 'on' or 'off'))
+        if Config.CartoonTeleport then
+            pcall(function()
+                root.Anchored = false
+                root.CFrame = goal
+            end)
+            return true
+        end
+        local carrier = EnsureTravelCarrier()
+        if carrier then
+            pcall(function() carrier.CFrame = root.CFrame end)
+            TravelActive = true
+        end
         local duration = Clamp(distance / math.max(Config.TweenSpeed, 1), 0.12, math.max(Config.MaxTweenTime, 0.2))
         local info = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+        local target = carrier or root
         local ok, tween = pcall(function()
-            return TweenService:Create(root, info, { CFrame = goal })
+            return TweenService:Create(target, info, { CFrame = goal })
         end)
         if not ok or not tween then
+            DeactivateTravelCarrier()
             return false
         end
         CurrentTween = tween
+        pcall(function()
+            tween.Completed:Once(function()
+                if CurrentTween == tween then
+                    CurrentTween = nil
+                    DeactivateTravelCarrier()
+                end
+            end)
+        end)
         pcall(function() tween:Play() end)
         return true
     end
@@ -610,8 +849,14 @@ function Core.Start(data, ui, platform, overrides)
         StopTween()
         local root = RootPart()
         local offset = offsetY or 3
+        local goal = CFrame.new(position + Vector3.new(0, offset, 0))
+        local carrier = EnsureTravelCarrier()
+        if carrier then
+            pcall(function() carrier.CFrame = goal end)
+        end
         local ok = pcall(function()
-            root.CFrame = CFrame.new(position + Vector3.new(0, offset, 0))
+            root.Anchored = false
+            root.CFrame = goal
         end)
         return ok
     end
@@ -636,6 +881,7 @@ function Core.Start(data, ui, platform, overrides)
                 return false
             end
             local distance = DistanceTo(position)
+            SetQuestAction(string.format('GoTo dist %.1f limit %.1f', distance, limit))
             if distance <= limit then
                 StopTween()
                 return true
@@ -756,6 +1002,9 @@ function Core.Start(data, ui, platform, overrides)
                 pcall(function()
                     found = net:WaitForChild(name, 1)
                 end)
+            end
+            if not found then
+                found = FindDescendantByNames(ReplicatedStorage, { name }, 320)
             end
             return found
         end
@@ -1324,10 +1573,12 @@ function Core.Start(data, ui, platform, overrides)
             return false
         end
         LastQuestRequest = os.clock()
+        SetQuestAction('AbandonQuest')
         local ok = Comm('AbandonQuest')
         if ok then
             ActiveQuestKey = nil
             QuestStage = 'npc'
+            SetQuestAction('AbandonQuest ok')
         end
         return ok
     end
@@ -1335,17 +1586,24 @@ function Core.Start(data, ui, platform, overrides)
     local function StartQuestNow(quest)
         quest = quest or FindQuest(GetLevel(), GetSea())
         if not quest or not RefreshRemotes() then
+            SetQuestAction('StartQuest blocked: CommF_ missing')
             return false
         end
         if os.clock() - LastQuestRequest < 0.5 then
             return true
         end
         LastQuestRequest = os.clock()
-        local ok = Comm('StartQuest', quest.q, quest.step)
+        SetQuestAction('SetSpawnPoint + StartQuest ' .. tostring(quest.q) .. ':' .. tostring(quest.step))
+        pcall(function() CommF_:InvokeServer('SetSpawnPoint') end)
+        task.wait(0.15)
+        local ok, result = Comm('StartQuest', quest.q, quest.step)
         if ok then
             ActiveQuestKey = QuestKey(quest)
             QuestStage = 'mob'
+            SetQuestAction('Quest started ' .. tostring(quest.q) .. ':' .. tostring(quest.step))
             Notify('Quest started: ' .. tostring(quest.mon or quest.n))
+        else
+            SetQuestAction('StartQuest failed: ' .. tostring(result))
         end
         return ok
     end
@@ -1358,11 +1616,15 @@ function Core.Start(data, ui, platform, overrides)
         quest = quest or FindQuest(GetLevel(), GetSea())
         local npcPosition = QuestNpcPosition(quest)
         if not npcPosition then
+            SetQuestAction('NPC position missing')
             return false
         end
         ActiveQuestKey = QuestKey(quest)
         QuestStage = 'npc'
-        return GoToExact(npcPosition, 5, 2)
+        SetQuestAction('Travel NPC ' .. tostring(quest.n or quest.mon))
+        local arrived = GoToExact(npcPosition, 8, 2)
+        SetQuestAction(arrived and 'Arrived NPC' or 'NPC travel timeout')
+        return arrived
     end
 
     local function GoQuestMob(quest)
@@ -1486,15 +1748,23 @@ function Core.Start(data, ui, platform, overrides)
         if key ~= ActiveQuestKey then
             ActiveQuestKey = key
             QuestStage = 'npc'
-            LastQuestRequest = 0
+            LastQuestRequest = -1e9
         end
 
         if Config.AutoFarm or Config.AutoQuest then
             EnsureSubmerged(level, sea)
         end
 
-        local questGui = QuestGui()
-        local questVisible, questTitle = QuestState(questGui)
+        local questGui, questGuiPath = QuestGui()
+        local questVisible, questTitle, questTitlePath = QuestState(questGui)
+        QuestDiagnostic = string.format(
+            'Lv%d S%d %s | quest=%s:%s | npcD=%s | gui=%s | titleSrc=%s | title=%s',
+            level, sea, tostring(GetTeamName()),
+            tostring(quest and quest.q or '?'), tostring(quest and quest.step or '?'),
+            string.format('%.1f', DistanceTo(QuestNpcPosition(quest))),
+            tostring(questGuiPath), tostring(questTitlePath), tostring(questTitle)
+        )
+        SetQuestAction('tick')
         if questVisible and questTitle ~= '' and quest and not QuestMatches(quest, questTitle) then
             AbandonQuestNow()
             questVisible = false
@@ -1505,7 +1775,7 @@ function Core.Start(data, ui, platform, overrides)
             if GoQuestNPC(quest) then
                 task.wait(0.1)
                 local npcPosition = QuestNpcPosition(quest)
-                if npcPosition and DistanceTo(npcPosition) <= 5 then
+                if npcPosition and DistanceTo(npcPosition) <= 10 then
                     StartQuestNow(quest)
                 end
             end
@@ -1744,10 +2014,111 @@ function Core.Start(data, ui, platform, overrides)
     local function StopAll()
         Stopping = true
         StopTween()
+        DestroyTravelCarrier()
         ClearHighlights()
         ClearNoClip()
         pcall(StopHop)
         Notify('Runtime stopped')
+    end
+
+    local function FormatPosition(position)
+        if not position then
+            return 'nil'
+        end
+        return string.format('%.1f, %.1f, %.1f', position.X, position.Y, position.Z)
+    end
+
+    local function CountLivingEnemies(name)
+        local folder = Workspace:FindFirstChild('Enemies')
+        if not folder then
+            return 0
+        end
+        local count = 0
+        local scanned = 0
+        for _, enemy in ipairs(folder:GetChildren()) do
+            scanned = scanned + 1
+            if scanned > 400 then
+                break
+            end
+            local humanoid = enemy:FindFirstChildOfClass('Humanoid')
+                or enemy:FindFirstChild('Humanoid')
+            if humanoid and humanoid.Health > 0 then
+                if not name or NormalizeMobName(enemy.Name) == NormalizeMobName(name) then
+                    count = count + 1
+                end
+            end
+        end
+        return count
+    end
+
+    local function BuildDiagnostics()
+        RefreshRemotes()
+        RefreshCombatRemotes()
+        local level = GetLevel()
+        local sea = GetSea()
+        local quest = FindQuest(level, sea)
+        local npcPosition = QuestNpcPosition(quest)
+        local gui, guiPath = QuestGui()
+        local visible, title, titlePath = QuestState(gui)
+        return {
+            placeId = tostring(game.PlaceId),
+            level = level,
+            sea = sea,
+            team = tostring(GetTeamName()),
+            master = Config.Master == true,
+            autoFarm = Config.AutoFarm == true,
+            autoQuest = Config.AutoQuest == true,
+            fastAttack = Config.FastAttack == true,
+            selectedMonster = tostring(Config.SelectedMonster),
+            questRows = #QUEST_TABLE,
+            quest = quest and string.format('%s/%s %s [%d-%d]',
+                tostring(quest.q), tostring(quest.step), tostring(quest.mon or quest.n),
+                tonumber(quest.s) or 0, tonumber(quest.m) or 0) or 'nil',
+            npc = tostring(quest and quest.n or quest and quest.mon or '?'),
+            npcPosition = FormatPosition(npcPosition),
+            npcDistance = string.format('%.1f', DistanceTo(npcPosition)),
+            mobPosition = quest and FormatPosition(quest.mob) or 'nil',
+            mobDistance = string.format('%.1f', DistanceTo(quest and quest.mob or nil)),
+            questGui = tostring(guiPath),
+            questVisible = visible == true,
+            questTitlePath = tostring(titlePath),
+            questTitle = tostring(title),
+            commF = CommF_ and tostring(CommF_:GetFullName()) or 'missing',
+            registerAttack = Combat.RegisterAttack and 'yes' or 'no',
+            registerHit = Combat.RegisterHit and 'yes' or 'no',
+            shootGun = Combat.ShootGun and 'yes' or 'no',
+            travelCarrier = TravelCarrier and TravelCarrier.Parent and FormatPosition(TravelCarrier.Position) or 'missing',
+            travelActive = TravelActive == true,
+            enemiesAlive = CountLivingEnemies(),
+            questEnemiesAlive = quest and CountLivingEnemies(quest.mon or quest.n) or 0,
+            lastQuestAction = LastQuestAction,
+        }
+    end
+
+    local function FormatDiagnostics(report)
+        return table.concat({
+            '[COKEHUB//BF] DIAGNOSTICS',
+            'place=' .. report.placeId .. ' sea=' .. tostring(report.sea) .. ' level=' .. tostring(report.level) .. ' team=' .. report.team,
+            'flags master=' .. tostring(report.master) .. ' farm=' .. tostring(report.autoFarm) .. ' quest=' .. tostring(report.autoQuest) .. ' fast=' .. tostring(report.fastAttack),
+            'selected=' .. report.selectedMonster .. ' questRows=' .. tostring(report.questRows) .. ' quest=' .. report.quest,
+            'npc=' .. report.npc .. ' npcPos=' .. report.npcPosition .. ' npcDist=' .. report.npcDistance,
+            'mobPos=' .. report.mobPosition .. ' mobDist=' .. report.mobDistance .. ' enemies=' .. tostring(report.enemiesAlive) .. ' questEnemies=' .. tostring(report.questEnemiesAlive),
+            'gui=' .. report.questGui .. ' visible=' .. tostring(report.questVisible) .. ' titlePath=' .. report.questTitlePath .. ' title=' .. report.questTitle,
+            'commF=' .. report.commF .. ' registerAttack=' .. report.registerAttack .. ' registerHit=' .. report.registerHit .. ' shootGun=' .. report.shootGun,
+            'carrier=' .. report.travelCarrier .. ' active=' .. tostring(report.travelActive),
+            'last=' .. report.lastQuestAction,
+        }, '\n')
+    end
+
+    local function RunDiagnostics()
+        local report = BuildDiagnostics()
+        local text = FormatDiagnostics(report)
+        print(text)
+        Notify('Diagnostics printed to console')
+        if UIHandle and UIHandle.SetStatus then
+            pcall(UIHandle.SetStatus, 'DIAG | ' .. report.quest .. ' | NPC ' .. report.npcDistance .. 'm | ' .. report.lastQuestAction)
+        end
+        return report, text
     end
 
     local function SetMaster(state)
@@ -1820,6 +2191,8 @@ function Core.Start(data, ui, platform, overrides)
             if not StartQuestNow() then
                 Notify('Quest start unavailable')
             end
+        elseif name == 'Diagnostics' then
+            RunDiagnostics()
         elseif name == 'ToggleMaster' then
             SetMaster(not Config.Master)
         elseif name == 'ToggleFarm' then
@@ -1992,14 +2365,14 @@ function Core.Start(data, ui, platform, overrides)
                 elseif Config.AutoFruit then taskName = 'Fruit' end
             end
             StatusLabelText = string.format(
-                'Status: %s | Lv %d | Beli %d | Frag %d | Points %d | Sea %d | Job %s',
+                'Status: %s | Lv %d | Beli %d | Frag %d | Sea %d | Job %s | %s',
                 taskName,
                 GetLevel(),
                 GetBeli(),
                 GetFragments(),
-                GetStatPoints(),
                 GetSea(),
-                tostring(game.JobId):sub(1, 8)
+                tostring(game.JobId):sub(1, 8),
+                tostring(LastQuestAction):sub(-72)
             )
             if UIHandle and UIHandle.SetStatus then
                 pcall(UIHandle.SetStatus, StatusLabelText)
@@ -2045,6 +2418,9 @@ function Core.Start(data, ui, platform, overrides)
         StartQuest = function()
             return StartQuestNow()
         end,
+        Diagnostics = function()
+            return RunDiagnostics()
+        end,
         GetStatus = function() return StatusLabelText end,
         RefreshUI = function()
             if UIHandle and UIHandle.Refresh then
@@ -2065,6 +2441,7 @@ function Core.Start(data, ui, platform, overrides)
     Env.__BloxFruitsCleanup = function()
         Stopping = true
         StopTween()
+        DestroyTravelCarrier()
         DisconnectAll()
         ClearHighlights()
         ClearNoClip()
