@@ -1,0 +1,32 @@
+{
+  "_preset": "Blox Fruits - gray sky, solid/flat textures, low FX, high FPS",
+  "_generated_for": "version-2c6fd5e09aaf4cfa",
+  "flags": {
+    "FFlagDebugSkyGray": true,
+    "FFlagDebugForceAnisoOff": true,
+    "FFlagDebugTextureManagerSkipMips": true,
+    "FFlagDebugLimitMinTextureResolutionWhenSkipMips": true,
+    "DFIntDebugAdditionalNumberOfMipsToSkipForNonAlbedoTextures": 2,
+    "FFlagTM2SkipMipsForUnstreamable2": true,
+    "FFlagTextureManager2ReduceMipsWatch": true,
+    "FFlagRenderClampInvisibleFogColor": true,
+    "FFlagRenderConstantFogAtLowQL3": true,
+    "FFlagFRMDisableCloudsAtLowQL": true,
+    "FFlagDebugRenderTerrainShadow": false,
+    "FFlagRenderShadowResolutionScaling": true,
+    "FFlagRenderShadowResolutionQualityByRam": true,
+    "FFlagFRMUseGlobalParticleCountBudget": true,
+    "FFlagFRMUseParticleCountBudget": true,
+    "FFlagFRMParticleScalabilityImprovements": true,
+    "DFIntFRMParticleBudgetMaxLerp": 25,
+    "DFIntFRMGlobalParticleBudgetMaxLerp": 25,
+    "DFIntRenderGrassDensityMax": 20,
+    "FFlagGrassGPUDensityCull": true,
+    "DFIntTaskSchedulerTargetFps": 240,
+    "DFIntApplicationFrameRate": 240,
+    "FFlagAuroraLimit60HzRenderSim": false,
+    "FIntRobloxGuiBlurIntensity": 0,
+    "FFlagRenderMeshDecalKeepLod0Only": true,
+    "FFlagCreateDecalAsyncEnabled": true
+  }
+}
