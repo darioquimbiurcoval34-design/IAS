@@ -172,6 +172,9 @@ function Core.Start(data, ui, platform, overrides)
         InfiniteJump = false,
         NoClip = false,
         Hotkeys = true,
+        FastAttack = true,
+        AttackDistance = 65,
+        FastAttackCooldown = 0.01,
         ESP = false,
         ESPPlayers = true,
         ESPEnemies = true,
@@ -313,6 +316,14 @@ function Core.Start(data, ui, platform, overrides)
         return root ~= nil and hum ~= nil and hum.Health > 0
     end
 
+    local function DistanceTo(position)
+        local root = RootPart()
+        if not root or not position then
+            return math.huge
+        end
+        return (root.Position - position).Magnitude
+    end
+
     local function GetDataValue(name, fallback)
         local dataFolder = LocalPlayer:FindFirstChild('Data')
         local value = dataFolder and dataFolder:FindFirstChild(name)
@@ -380,6 +391,57 @@ function Core.Start(data, ui, platform, overrides)
             end
         end
         return fallback or QUEST_TABLE[#QUEST_TABLE]
+    end
+
+    local function InstancePosition(instance)
+        if not instance then
+            return nil
+        end
+        if instance:IsA('BasePart') then
+            return instance.Position
+        end
+        local part = instance:FindFirstChild('HumanoidRootPart')
+            or instance:FindFirstChildOfClass('BasePart')
+            or (type(instance.GetModelCFrame) == 'function' and select(2, pcall(function()
+                return instance:GetModelCFrame()
+            end)) or nil)
+        if part and part.Position then
+            return part.Position
+        end
+        if part and part.Position == nil and part.CFrame then
+            return part.CFrame.Position
+        end
+        return nil
+    end
+
+    local function QuestNpcPosition(quest)
+        local fallback = quest and quest.npc or nil
+        local npcs = Workspace:FindFirstChild('NPCs')
+        if not npcs or not fallback then
+            return fallback
+        end
+        local best = nil
+        local bestDistance = math.huge
+        local scanned = 0
+        for _, npc in ipairs(npcs:GetChildren()) do
+            scanned = scanned + 1
+            if scanned > 500 then
+                break
+            end
+            local position = InstancePosition(npc)
+            if position then
+                local distance = (position - fallback).Magnitude
+                local nameMatch = quest and quest.n and string.find(npc.Name, quest.n, 1, true) ~= nil
+                if nameMatch then
+                    return position
+                end
+                if distance < bestDistance and distance < 120 then
+                    bestDistance = distance
+                    best = position
+                end
+            end
+        end
+        return best or fallback
     end
 
     local function StopTween()
@@ -457,10 +519,11 @@ function Core.Start(data, ui, platform, overrides)
         if not position then
             return false
         end
-        if DistanceTo(position) > 500 then
+        if DistanceTo(position) > 450 then
             RequestEntranceNear(position)
+            task.wait(0.05)
         end
-        if DistanceTo(position) > 1500 then
+        if DistanceTo(position) > 650 then
             return SafeTeleport(position, offsetY)
         end
         return TweenToPosition(position, offsetY)
@@ -499,60 +562,209 @@ function Core.Start(data, ui, platform, overrides)
         return ok
     end
 
-    local function AttackBurst()
-        if not CharacterAlive() then
-            return
+    local Combat = {
+        RegisterAttack = nil,
+        RegisterHit = nil,
+        ShootGun = nil,
+        Debounce = 0,
+        Combo = 0,
+        ComboDebounce = 0,
+        ShootDebounce = 0,
+    }
+
+    local function Now()
+        if type(tick) == 'function' then
+            return tick()
         end
-        EquipWeapon()
+        return os.clock()
+    end
+
+    local function RefreshCombatRemotes()
+        local modules = ReplicatedStorage:FindFirstChild('Modules')
+        if not modules then
+            pcall(function()
+                modules = ReplicatedStorage:WaitForChild('Modules', 1)
+            end)
+        end
+        local net = modules and modules:FindFirstChild('Net')
+        if not net and modules then
+            pcall(function()
+                net = modules:WaitForChild('Net', 1)
+            end)
+        end
+        if not net then
+            return false
+        end
+        local function remote(name)
+            local found = net:FindFirstChild(name)
+            if not found then
+                pcall(function()
+                    found = net:WaitForChild(name, 1)
+                end)
+            end
+            return found
+        end
+        Combat.RegisterAttack = remote('RE/RegisterAttack') or Combat.RegisterAttack
+        Combat.RegisterHit = remote('RE/RegisterHit') or Combat.RegisterHit
+        Combat.ShootGun = remote('RE/ShootGunEvent') or Combat.ShootGun
+        return Combat.RegisterAttack ~= nil and Combat.RegisterHit ~= nil
+    end
+
+    local function ClickBurst(count)
         if not VirtualInputManager then
             return
         end
-        for _ = 1, 3 do
+        for _ = 1, (count or 2) do
             pcall(function()
-                VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, LocalPlayer, 1)
-                VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, LocalPlayer, 1)
+                VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 1)
+                VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 1)
             end)
             task.wait(0.035)
         end
     end
 
-    local function AutoClick()
-        pcall(function()
-            local modules = ReplicatedStorage:FindFirstChild('Modules')
-            local net = modules and modules:FindFirstChild('Net')
-            local registerAttack = net and net:FindFirstChild('RE/RegisterAttack')
-            local registerHit = net and net:FindFirstChild('RE/RegisterHit')
-            local shootGun = net and net:FindFirstChild('RE/ShootGunEvent')
-            if not registerAttack or not registerHit then
-                return
-            end
-            local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass('Tool')
-            if not tool then
-                return
-            end
-            local root = RootPart()
-            if not root then
-                return
-            end
-            for _, enemy in ipairs(Workspace:FindFirstChild('Enemies'):GetChildren()) do
-                local hrp = enemy:FindFirstChild('HumanoidRootPart')
-                local hum = enemy:FindFirstChildOfClass('Humanoid')
-                if hrp and hum and hum.Health > 0 then
-                    local distance = (hrp.Position - root.Position).Magnitude
-                    if distance <= (Config.KillRadius or 55) then
-                        pcall(function()
-                            registerAttack:FireServer(0.125)
-                            registerHit:FireServer(hrp, {})
-                        end)
-                        if tool.ToolTip == 'Gun' and shootGun then
-                            pcall(function()
-                                shootGun:FireServer(hrp.Position, { [1] = hrp })
-                            end)
+    local function AttackBurst()
+        if not CharacterAlive() then
+            return
+        end
+        EquipWeapon()
+        ClickBurst(2)
+    end
+
+    local function CollectHits(distance, allowPlayers)
+        local root = RootPart()
+        if not root then
+            return nil, {}
+        end
+        local primary = nil
+        local hits = {}
+        local folders = { Workspace:FindFirstChild('Enemies') }
+        if allowPlayers then
+            table.insert(folders, Workspace:FindFirstChild('Characters'))
+        end
+        local scanLimit = 0
+        for _, folder in ipairs(folders) do
+            if folder then
+                for _, enemy in ipairs(folder:GetChildren()) do
+                    scanLimit = scanLimit + 1
+                    if scanLimit > 500 then
+                        break
+                    end
+                    if enemy ~= LocalPlayer.Character then
+                        local humanoid = enemy:FindFirstChildOfClass('Humanoid')
+                            or enemy:FindFirstChild('Humanoid')
+                        if humanoid and humanoid.Health > 0 then
+                            local part = enemy:FindFirstChild('Head')
+                                or enemy:FindFirstChild('HumanoidRootPart')
+                                or enemy:FindFirstChildOfClass('BasePart')
+                            if part and part.Position then
+                                local targetDistance = (part.Position - root.Position).Magnitude
+                                if targetDistance <= distance then
+                                    if not primary then
+                                        primary = part
+                                    end
+                                    table.insert(hits, { enemy, part })
+                                end
+                            end
                         end
                     end
                 end
             end
-        end)
+            if scanLimit > 500 then
+                break
+            end
+        end
+        return primary, hits
+    end
+
+    local function DirectionFromRoot(position)
+        local root = RootPart()
+        if not root or not position then
+            return Vector3.new(0, 0, -1)
+        end
+        local delta = position - root.Position
+        local magnitude = delta.Magnitude
+        if magnitude <= 0.001 then
+            return Vector3.new(0, 0, -1)
+        end
+        return delta * (1 / magnitude)
+    end
+
+    local function AutoClick()
+        if not CharacterAlive() or not Config.FastAttack then
+            return
+        end
+        local now = Now()
+        if now - Combat.Debounce < math.max(Config.FastAttackCooldown, 0) then
+            return
+        end
+        EquipWeapon()
+        local char = LocalPlayer.Character
+        local tool = char and char:FindFirstChildOfClass('Tool')
+        if not tool then
+            return
+        end
+        local tip = tostring(tool.ToolTip or '')
+        if tip == '' then
+            local equippedWeapon = char:FindFirstChild('EquippedWeapon')
+            if equippedWeapon and equippedWeapon.Value and equippedWeapon.Value.ToolTip then
+                tip = tostring(equippedWeapon.Value.ToolTip)
+            end
+        end
+        local distance = math.max(Config.AttackDistance or 65, Config.KillRadius or 0)
+        local primary, hits = CollectHits(distance, true)
+
+        if tip == 'Blox Fruit' then
+            local leftClick = tool:FindFirstChild('LeftClickRemote')
+            if leftClick and primary then
+                Combat.Combo = (now - Combat.ComboDebounce) <= 0.3 and Combat.Combo or 0
+                Combat.Combo = Combat.Combo >= 4 and 1 or Combat.Combo + 1
+                Combat.ComboDebounce = now
+                pcall(function()
+                    leftClick:FireServer(DirectionFromRoot(primary.Position), Combat.Combo)
+                end)
+                Combat.Debounce = now
+                return
+            end
+        elseif tip == 'Gun' then
+            if primary then
+                pcall(function()
+                    tool:SetAttribute('LocalTotalShots', (tool:GetAttribute('LocalTotalShots') or 0) + 1)
+                end)
+                RefreshCombatRemotes()
+                if Combat.ShootGun then
+                    pcall(function()
+                        Combat.ShootGun:FireServer(primary.Position)
+                    end)
+                end
+                local remoteEvent = tool:FindFirstChild('RemoteEvent')
+                if remoteEvent then
+                    pcall(function()
+                        remoteEvent:FireServer('TAP', primary.Position)
+                    end)
+                end
+                Combat.Debounce = now
+                ClickBurst(1)
+                return
+            end
+        end
+
+        if (tip == 'Melee' or tip == 'Sword' or tip == '' or tip == 'Blox Fruit') and primary then
+            RefreshCombatRemotes()
+            local cooldown = tool:FindFirstChild('Cooldown') and tonumber(tool.Cooldown.Value) or 0.125
+            if Combat.RegisterAttack then
+                pcall(function()
+                    Combat.RegisterAttack:FireServer(cooldown)
+                end)
+            end
+            if Combat.RegisterHit then
+                pcall(function()
+                    Combat.RegisterHit:FireServer(primary, hits)
+                end)
+            end
+            Combat.Debounce = now
+            ClickBurst(1)
+        end
     end
 
     local function ClearNoClip()
@@ -951,14 +1163,6 @@ function Core.Start(data, ui, platform, overrides)
         return tostring(quest.q) .. ':' .. tostring(quest.step) .. ':' .. tostring(quest.n)
     end
 
-    local function DistanceTo(position)
-        local root = RootPart()
-        if not root or not position then
-            return math.huge
-        end
-        return (root.Position - position).Magnitude
-    end
-
     local function StartQuestNow(quest)
         quest = quest or FindQuest(GetLevel(), GetSea())
         if not quest or not RefreshRemotes() then
@@ -983,13 +1187,14 @@ function Core.Start(data, ui, platform, overrides)
 
     local function GoQuestNPC(quest)
         quest = quest or FindQuest(GetLevel(), GetSea())
-        if not quest or not quest.npc then
+        local npcPosition = QuestNpcPosition(quest)
+        if not npcPosition then
             return false
         end
         ActiveQuestKey = QuestKey(quest)
         QuestStage = 'npc'
-        RequestEntranceNear(quest.npc)
-        return SmartGoTo(quest.npc, math.min(Config.FarmDistance, 5))
+        RequestEntranceNear(npcPosition)
+        return SmartGoTo(npcPosition, 3)
     end
 
     local function GoQuestMob(quest)
@@ -1018,13 +1223,19 @@ function Core.Start(data, ui, platform, overrides)
         end
 
         if Config.AutoQuest and quest and QuestStage == 'npc' then
-            if os.clock() - LastQuestRequest > 2 then
-                StartQuestNow(quest)
+            local npcPosition = QuestNpcPosition(quest)
+            if not npcPosition then
+                Busy = false
+                return
             end
-            if DistanceTo(quest.npc) > Config.FarmDistance + 4 then
-                RequestEntranceNear(quest.npc)
-                SmartGoTo(quest.npc, math.min(Config.FarmDistance, 5))
+            if DistanceTo(npcPosition) > math.max(Config.FarmDistance, 5) + 2 then
+                RequestEntranceNear(npcPosition)
+                SmartGoTo(npcPosition, 3)
             else
+                StopTween()
+                if os.clock() - LastQuestRequest > 1 then
+                    StartQuestNow(quest)
+                end
                 QuestStage = 'mob'
             end
             Busy = false
@@ -1040,10 +1251,11 @@ function Core.Start(data, ui, platform, overrides)
             LastEnemySeen = os.clock()
             local cf = GetInstanceCFrame(enemy)
             if cf then
-                if (RootPart().Position - cf.Position).Magnitude > 500 then
+                if DistanceTo(cf.Position) > 450 then
                     RequestEntranceNear(cf.Position)
+                    task.wait(0.05)
                 end
-                if (RootPart().Position - cf.Position).Magnitude > 1500 then
+                if DistanceTo(cf.Position) > 650 then
                     SafeTeleport(cf.Position, Config.FarmDistance)
                 else
                     TweenToCF(cf, Config.FarmDistance)
@@ -1078,10 +1290,11 @@ function Core.Start(data, ui, platform, overrides)
             LastEnemySeen = os.clock()
             local cf = GetInstanceCFrame(boss)
             if cf then
-                if (RootPart().Position - cf.Position).Magnitude > 500 then
+                if DistanceTo(cf.Position) > 450 then
                     RequestEntranceNear(cf.Position)
+                    task.wait(0.05)
                 end
-                if (RootPart().Position - cf.Position).Magnitude > 1500 then
+                if DistanceTo(cf.Position) > 650 then
                     SafeTeleport(cf.Position, Config.FarmDistance)
                 else
                     TweenToCF(cf, Config.FarmDistance)
@@ -1093,7 +1306,7 @@ function Core.Start(data, ui, platform, overrides)
         else
             local position = NearestBossPosition()
             if position then
-                if (RootPart().Position - position).Magnitude > 500 then
+                if DistanceTo(position) > 450 then
                     RequestEntranceNear(position)
                 end
                 SmartGoTo(position, math.max(Config.FarmDistance, 6))
@@ -1412,6 +1625,7 @@ function Core.Start(data, ui, platform, overrides)
             [Enum.KeyCode.V] = function() ToggleFlag('AutoFruit', 'Auto Fruit') end,
             [Enum.KeyCode.G] = function() ToggleFlag('ESP', 'ESP') end,
             [Enum.KeyCode.N] = function() ToggleFlag('NoClip', 'No Clip') end,
+            [Enum.KeyCode.B] = function() ToggleFlag('FastAttack', 'Fast Attack') end,
             [Enum.KeyCode.H] = function() RequestHop('hotkey H') end,
             [Enum.KeyCode.K] = function() ScanTargets() end,
             [Enum.KeyCode.L] = function() SetHopAuto(not Config.AutoHop) end,
@@ -1457,6 +1671,9 @@ function Core.Start(data, ui, platform, overrides)
             task.wait(waitTime)
             if Config.Master and CharacterAlive() then
                 ApplyCharacterSettings()
+                if Config.FastAttack then
+                    pcall(AutoClick)
+                end
                 if Config.AutoRecover then
                     local hum = Humanoid()
                     if hum and hum.Health <= 0 then
