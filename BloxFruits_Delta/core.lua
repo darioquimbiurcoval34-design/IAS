@@ -1,0 +1,1379 @@
+--[[
+    COKEHUB // BLOX FRUITS — CORE MODULE
+    Game logic only. Data comes from data.lua and the panel comes from ui.lua.
+
+    Start:
+        local Core = loadstring(readfile('BloxFruits/core.lua'))()
+        local runtime = Core.Start(Data, UI, Platform)
+
+    The loader calls Start. Nothing here constructs large UI trees.
+]]
+
+local Core = {}
+local unpackArgs = table.unpack or unpack
+
+local function ClearTable(target)
+    for key in pairs(target) do
+        target[key] = nil
+    end
+end
+
+local function Clamp(value, minValue, maxValue)
+    if value < minValue then return minValue end
+    if value > maxValue then return maxValue end
+    return value
+end
+
+local function Contains(list, value)
+    for _, item in ipairs(list) do
+        if item == value then
+            return true
+        end
+    end
+    return false
+end
+
+local function MergeLoaded(target, source, reference)
+    if type(source) ~= 'table' then
+        return
+    end
+    for key, value in pairs(source) do
+        local ref = reference and reference[key] or nil
+        if type(ref) == 'table' and type(value) == 'table' then
+            if type(target[key]) ~= 'table' then
+                target[key] = {}
+            end
+            MergeLoaded(target[key], value, ref)
+        elseif ref ~= nil and type(value) == type(ref) then
+            target[key] = value
+        end
+    end
+end
+
+function Core.Start(data, ui, platform, overrides)
+    if type(data) ~= 'table' then
+        error('Core.Start needs data.lua')
+    end
+    if type(ui) ~= 'table' then
+        error('Core.Start needs ui.lua')
+    end
+
+    local Env = (getgenv and getgenv()) or _G
+    if Env.__BloxFruitsCleanup then
+        pcall(Env.__BloxFruitsCleanup)
+    end
+
+    local Players            = game:GetService('Players')
+    local LocalPlayer        = Players.LocalPlayer
+    local PlayerGui          = LocalPlayer:WaitForChild('PlayerGui')
+    local ReplicatedStorage  = game:GetService('ReplicatedStorage')
+    local Workspace          = game:GetService('Workspace')
+    local RunService         = game:GetService('RunService')
+    local UserInputService   = game:GetService('UserInputService')
+    local TweenService       = game:GetService('TweenService')
+    local HttpService        = game:GetService('HttpService')
+    local TeleportService    = game:GetService('TeleportService')
+    local StarterGui         = game:GetService('StarterGui')
+    local VirtualInputManager = game:GetService('VirtualInputManager')
+    local VirtualUser        = game:GetService('VirtualUser')
+
+    local RawPlatform = platform and platform.RawPlatform or tostring(UserInputService:GetPlatform())
+    local IsIOS = RawPlatform:find('IOS') ~= nil or RawPlatform:find('iOS') ~= nil
+    local IsAndroid = RawPlatform:find('Android') ~= nil
+    if platform and platform.IsIOS then IsIOS = true end
+    if platform and platform.IsAndroid then IsAndroid = true end
+    if Env.IsIOS or Env.isios or Env.DeltaIOS then IsIOS = true end
+    if Env.IsAndroid or Env.isandroid or Env.DeltaAndroid then IsAndroid = true end
+    local IsMobile = IsIOS or IsAndroid or (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled)
+    local PlatformName = IsIOS and 'iOS' or (IsAndroid and 'Android' or 'PC')
+
+    local function DetectExecutor()
+        if type(identifyexecutor) == 'function' then
+            local ok, name = pcall(identifyexecutor)
+            if ok and type(name) == 'string' and name ~= '' then
+                return name
+            end
+        end
+        if Env.delta or Env.Delta or Env.deltaexecutor then
+            return 'Delta'
+        end
+        return IsMobile and 'Mobile Executor' or 'PC Executor'
+    end
+
+    local ExecutorName = DetectExecutor()
+    local PlatformTag = ExecutorName .. ' // ' .. PlatformName
+    local GUI_NAME = 'CokehubBloxFruitsPanel'
+    local CONFIG_FILE = 'cokehub_bloxfruits_config.json'
+
+    local Connections = {}
+    local Highlights = {}
+    local StatusLabelText = 'Status: booting'
+    local CurrentTween = nil
+    local Stopping = false
+    local Hopping = false
+    local Busy = false
+    local LastEnemySeen = os.clock()
+    local LastHop = 0
+    local LastNotify = 0
+    local HopAttempts = 0
+    local UIHandle = nil
+
+    local function Connect(signal, fn)
+        local ok, conn = pcall(function()
+            return signal:Connect(fn)
+        end)
+        if ok and conn then
+            table.insert(Connections, conn)
+        end
+        return conn
+    end
+
+    local function DisconnectAll()
+        for _, conn in ipairs(Connections) do
+            pcall(function() conn:Disconnect() end)
+        end
+        ClearTable(Connections)
+    end
+
+    local function Notify(text)
+        local now = os.clock()
+        if now - LastNotify < 0.12 then
+            return
+        end
+        LastNotify = now
+        print('[COKEHUB//BF] ' .. tostring(text))
+        pcall(function()
+            StarterGui:SetCore('SendNotification', {
+                Title = 'COKEHUB // BLOX FRUITS',
+                Text = tostring(text),
+                Duration = 3,
+            })
+        end)
+    end
+
+    local DefaultConfig = {
+        Master = false,
+        AutoFarm = false,
+        AutoQuest = true,
+        AutoStats = false,
+        AutoBoss = false,
+        AutoChest = false,
+        AutoFruit = false,
+        AutoStoreFruit = true,
+        AutoRedeemCodes = true,
+        AutoHop = false,
+        HopOnEmpty = true,
+        AutoRecover = true,
+        AntiAFK = true,
+        InfiniteJump = false,
+        NoClip = false,
+        Hotkeys = true,
+        ESP = false,
+        ESPPlayers = true,
+        ESPEnemies = true,
+        ESPFruits = true,
+        ESPChests = true,
+        WeaponType = 'Melee',
+        SelectedMonster = 'Auto',
+        BossName = 'Any Boss',
+        StatPriority = { 'Melee', 'Defense', 'Devil Fruit', 'Sword', 'Gun' },
+        StatPointsPerTick = 3,
+        TweenSpeed = 220,
+        MaxTweenTime = 7,
+        LoopWait = 0.12,
+        FarmDistance = 7,
+        KillRadius = 45,
+        WalkSpeed = 16,
+        JumpPower = 50,
+        HopDelay = 10,
+        MaxHopAttempts = 8,
+        Theme = 'Anime',
+    }
+
+    local Config = {}
+    for key, value in pairs(DefaultConfig) do
+        Config[key] = value
+    end
+    if type(overrides) == 'table' then
+        MergeLoaded(Config, overrides, DefaultConfig)
+    end
+
+    local function ConfigPayload()
+        local flat = {}
+        for key, value in pairs(Config) do
+            flat[key] = value
+        end
+        return flat
+    end
+
+    local function EncodeConfig()
+        local ok, encoded = pcall(function()
+            return HttpService:JSONEncode(ConfigPayload())
+        end)
+        if ok and type(encoded) == 'string' then
+            return encoded
+        end
+        return nil
+    end
+
+    local function SaveConfig()
+        local encoded = EncodeConfig()
+        if not encoded then
+            return false
+        end
+        if type(writefile) == 'function' then
+            local ok = pcall(writefile, CONFIG_FILE, encoded)
+            if ok then
+                return true
+            end
+        end
+        Env.__BloxFruitsConfigMemory = encoded
+        return true
+    end
+
+    local function LoadConfig()
+        local body = nil
+        if type(readfile) == 'function' then
+            local ok, fileBody = pcall(readfile, CONFIG_FILE)
+            if ok and type(fileBody) == 'string' then
+                body = fileBody
+            end
+        end
+        if not body and type(Env.__BloxFruitsConfigMemory) == 'string' then
+            body = Env.__BloxFruitsConfigMemory
+        end
+        if not body then
+            return false
+        end
+        local ok, decoded = pcall(function()
+            return HttpService:JSONDecode(body)
+        end)
+        if ok and type(decoded) == 'table' then
+            MergeLoaded(Config, decoded, DefaultConfig)
+            return true
+        end
+        return false
+    end
+
+    LoadConfig()
+
+    local QUEST_TABLE = data.QUEST_TABLE or {}
+    local BOSS_TABLE = data.BOSS_TABLE or {}
+    local ENTRANCES = data.ENTRANCES or {}
+    local REDEEM_CODES = data.REDEEM_CODES or {}
+
+    local RemotesFolder = ReplicatedStorage:FindFirstChild('Remotes')
+    local CommF_ = RemotesFolder and RemotesFolder:FindFirstChild('CommF_')
+    local StatsRemote = RemotesFolder and RemotesFolder:FindFirstChild('Stats')
+
+    local function RefreshRemotes()
+        RemotesFolder = ReplicatedStorage:FindFirstChild('Remotes')
+        CommF_ = RemotesFolder and RemotesFolder:FindFirstChild('CommF_')
+        StatsRemote = RemotesFolder and RemotesFolder:FindFirstChild('Stats')
+        return CommF_ ~= nil
+    end
+
+    local function Comm(method, ...)
+        if not RefreshRemotes() then
+            return false, 'CommF_ is not available'
+        end
+        local args = { ... }
+        local ok, result = pcall(function()
+            return CommF_:InvokeServer(method, unpackArgs(args))
+        end)
+        if not ok then
+            return false, result
+        end
+        return true, result
+    end
+
+    local function Character()
+        return LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    end
+
+    local function RootPart()
+        local char = LocalPlayer.Character
+        if not char then return nil end
+        return char:FindFirstChild('HumanoidRootPart')
+    end
+
+    local function Humanoid()
+        local char = LocalPlayer.Character
+        if not char then return nil end
+        return char:FindFirstChildOfClass('Humanoid')
+    end
+
+    local function CharacterAlive()
+        local root = RootPart()
+        local hum = Humanoid()
+        return root ~= nil and hum ~= nil and hum.Health > 0
+    end
+
+    local function GetDataValue(name, fallback)
+        local dataFolder = LocalPlayer:FindFirstChild('Data')
+        local value = dataFolder and dataFolder:FindFirstChild(name)
+        if value and value.Value ~= nil then
+            return value.Value
+        end
+        return fallback or 0
+    end
+
+    local function GetLevel()
+        return tonumber(GetDataValue('Level', 0)) or 0
+    end
+
+    local function GetBeli()
+        return tonumber(GetDataValue('Beli', 0)) or 0
+    end
+
+    local function GetFragments()
+        return tonumber(GetDataValue('Fragments', 0)) or 0
+    end
+
+    local function GetStatPoints()
+        return tonumber(GetDataValue('StatPoint', 0)) or 0
+    end
+
+    local function GetSea()
+        local ok, result = pcall(function()
+            local world = Workspace:FindFirstChild('_WorldOrigin')
+            local locations = world and world:FindFirstChild('Locations')
+            if not locations then
+                return nil
+            end
+            if locations:FindFirstChild('Shells Town') or locations:FindFirstChild('Jungle')
+                or locations:FindFirstChild('Middle Town') or locations:FindFirstChild('Pirate Village')
+                or locations:FindFirstChild('Marine Fortress') or locations:FindFirstChild('Skylands') then
+                return 1
+            end
+            if locations:FindFirstChild('Kingdom of Rose') or locations:FindFirstChild('Green Zone')
+                or locations:FindFirstChild('Snow Mountain') or locations:FindFirstChild('Hotel') then
+                return 2
+            end
+            if locations:FindFirstChild('Pirate Port') or locations:FindFirstChild('Mansion')
+                or locations:FindFirstChild('Tiki Island') or locations:FindFirstChild('Cake Kingdom') then
+                return 3
+            end
+            return nil
+        end)
+        if ok and result then
+            return result
+        end
+        local level = GetLevel()
+        if level <= 700 then return 1 end
+        if level <= 1500 then return 2 end
+        return 3
+    end
+
+    local function FindQuest(level, sea)
+        local fallback = nil
+        for _, entry in ipairs(QUEST_TABLE) do
+            if entry.s == sea then
+                fallback = fallback or entry
+                if level <= entry.m then
+                    return entry
+                end
+            end
+        end
+        return fallback or QUEST_TABLE[#QUEST_TABLE]
+    end
+
+    local function StopTween()
+        if CurrentTween then
+            pcall(function() CurrentTween:Cancel() end)
+            CurrentTween = nil
+        end
+    end
+
+    local function RequestEntranceNear(position)
+        if not RefreshRemotes() or not position then
+            return false
+        end
+        local best = nil
+        local bestDistance = math.huge
+        for _, entrance in ipairs(ENTRANCES) do
+            local distance = (entrance - position).Magnitude
+            if distance < bestDistance then
+                bestDistance = distance
+                best = entrance
+            end
+        end
+        if not best then
+            return false
+        end
+        local ok = Comm('requestEntrance', best)
+        return ok
+    end
+
+    local function TweenToCF(targetCF, offsetY)
+        if Stopping or not CharacterAlive() or not targetCF then
+            return false
+        end
+        StopTween()
+        local offset = offsetY or 3
+        local goalPosition = targetCF.Position + Vector3.new(0, offset, 0)
+        local lookAt = Vector3.new(targetCF.Position.X, goalPosition.Y, targetCF.Position.Z)
+        local goal = CFrame.new(goalPosition, lookAt)
+        local root = RootPart()
+        local distance = (root.Position - goalPosition).Magnitude
+        local duration = Clamp(distance / math.max(Config.TweenSpeed, 1), 0.12, math.max(Config.MaxTweenTime, 0.2))
+        local info = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+        local ok, tween = pcall(function()
+            return TweenService:Create(root, info, { CFrame = goal })
+        end)
+        if not ok or not tween then
+            return false
+        end
+        CurrentTween = tween
+        pcall(function() tween:Play() end)
+        return true
+    end
+
+    local function TweenToPosition(position, offsetY)
+        if not position then
+            return false
+        end
+        return TweenToCF(CFrame.new(position), offsetY)
+    end
+
+    local function SafeTeleport(position, offsetY)
+        if not CharacterAlive() or not position then
+            return false
+        end
+        StopTween()
+        local root = RootPart()
+        local offset = offsetY or 3
+        local ok = pcall(function()
+            root.CFrame = CFrame.new(position + Vector3.new(0, offset, 0))
+        end)
+        return ok
+    end
+
+    local function EquipWeapon()
+        if not CharacterAlive() then
+            return false
+        end
+        local desired = Config.WeaponType
+        local char = LocalPlayer.Character
+        local backpack = LocalPlayer:FindFirstChild('Backpack')
+        local candidates = {}
+
+        local function scan(container)
+            if not container then return end
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA('Tool') and tool.ToolTip == desired then
+                    table.insert(candidates, tool)
+                end
+            end
+        end
+
+        scan(backpack)
+        scan(char)
+        if #candidates == 0 then
+            return false
+        end
+        local tool = candidates[1]
+        local equipped = char:FindFirstChildOfClass('Tool')
+        if equipped and equipped.Name == tool.Name then
+            return true
+        end
+        local hum = Humanoid()
+        local ok = pcall(function() hum:EquipTool(tool) end)
+        return ok
+    end
+
+    local function AttackBurst()
+        if not CharacterAlive() then
+            return
+        end
+        EquipWeapon()
+        if not VirtualInputManager then
+            return
+        end
+        for _ = 1, 3 do
+            pcall(function()
+                VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, LocalPlayer, 1)
+                VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, LocalPlayer, 1)
+            end)
+            task.wait(0.035)
+        end
+    end
+
+    local function ClearNoClip()
+        if not CharacterAlive() then
+            return
+        end
+        for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+            if part:IsA('BasePart') then
+                pcall(function() part.CanCollide = true end)
+            end
+        end
+    end
+
+    local function ApplyNoClip()
+        if not CharacterAlive() then
+            return
+        end
+        for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+            if part:IsA('BasePart') then
+                pcall(function() part.CanCollide = false end)
+            end
+        end
+    end
+
+    local function GetInstanceCFrame(instance)
+        if not instance then
+            return nil
+        end
+        if instance:IsA('Model') then
+            local ok, cf = pcall(function() return instance:GetModelCFrame() end)
+            if ok then
+                return cf
+            end
+        end
+        if instance:IsA('BasePart') then
+            return instance.CFrame
+        end
+        local child = instance:FindFirstChildOfClass('BasePart')
+        return child and child.CFrame or nil
+    end
+
+    local function FindEnemy(namePart)
+        local folder = Workspace:FindFirstChild('Enemies')
+        if not folder then
+            return nil
+        end
+        local root = RootPart()
+        local origin = root and root.Position or Vector3.new(0, 0, 0)
+        local best = nil
+        local bestDistance = math.huge
+        local scanned = 0
+        for _, enemy in ipairs(folder:GetChildren()) do
+            scanned = scanned + 1
+            if scanned > 400 then
+                break
+            end
+            local humanoid = enemy:FindFirstChildOfClass('Humanoid')
+            local match = namePart == nil or namePart == '' or string.find(enemy.Name, namePart, 1, true) ~= nil
+            if humanoid and humanoid.Health > 0 and match then
+                local cf = GetInstanceCFrame(enemy)
+                if cf then
+                    local distance = (cf.Position - origin).Magnitude
+                    if distance < bestDistance then
+                        bestDistance = distance
+                        best = enemy
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    local function IsWantedBoss(name)
+        local wanted = Config.BossName
+        if wanted == 'Any Boss' then
+            if string.find(name, 'Boss', 1, true) then
+                return true
+            end
+            for _, boss in ipairs(BOSS_TABLE) do
+                if string.find(name, boss.name, 1, true) then
+                    return true
+                end
+            end
+            return false
+        end
+        return string.find(name, wanted, 1, true) ~= nil
+    end
+
+    local function FindBoss()
+        local folder = Workspace:FindFirstChild('Enemies')
+        if not folder then
+            return nil
+        end
+        local root = RootPart()
+        local origin = root and root.Position or Vector3.new(0, 0, 0)
+        local best = nil
+        local bestDistance = math.huge
+        local scanned = 0
+        for _, enemy in ipairs(folder:GetChildren()) do
+            scanned = scanned + 1
+            if scanned > 400 then
+                break
+            end
+            local humanoid = enemy:FindFirstChildOfClass('Humanoid')
+            if humanoid and humanoid.Health > 0 and IsWantedBoss(enemy.Name) then
+                local cf = GetInstanceCFrame(enemy)
+                if cf then
+                    local distance = (cf.Position - origin).Magnitude
+                    if distance < bestDistance then
+                        bestDistance = distance
+                        best = enemy
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    local function NearestBossPosition()
+        local root = RootPart()
+        local origin = root and root.Position or Vector3.new(0, 0, 0)
+        local best = nil
+        local bestDistance = math.huge
+        for _, boss in ipairs(BOSS_TABLE) do
+            if Config.BossName == 'Any Boss' or string.find(boss.name, Config.BossName, 1, true) then
+                local distance = (boss.pos - origin).Magnitude
+                if distance < bestDistance then
+                    bestDistance = distance
+                    best = boss.pos
+                end
+            end
+        end
+        return best
+    end
+
+    local function FindPickup(kind)
+        local root = RootPart()
+        local origin = root and root.Position or Vector3.new(0, 0, 0)
+        local best = nil
+        local bestDistance = math.huge
+        local scanned = 0
+        for _, instance in ipairs(Workspace:GetDescendants()) do
+            scanned = scanned + 1
+            if scanned > 900 then
+                break
+            end
+            local isMatch = false
+            if kind == 'Chest' then
+                isMatch = string.find(instance.Name, 'Chest', 1, true) ~= nil
+                    and (instance:IsA('Model') or instance:IsA('BasePart'))
+            else
+                local char = LocalPlayer.Character
+                isMatch = string.find(instance.Name, 'Fruit', 1, true) ~= nil
+                    and (instance:IsA('Model') or instance:IsA('BasePart'))
+                    and not (char and instance:IsDescendantOf(char))
+            end
+            if isMatch then
+                local cf = GetInstanceCFrame(instance)
+                if cf then
+                    local distance = (cf.Position - origin).Magnitude
+                    if distance < bestDistance then
+                        bestDistance = distance
+                        best = instance
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    local function TouchPickup(instance)
+        local root = RootPart()
+        if not root or not instance then
+            return
+        end
+        local parts = {}
+        if instance:IsA('BasePart') then
+            table.insert(parts, instance)
+        else
+            for _, child in ipairs(instance:GetDescendants()) do
+                if child:IsA('BasePart') then
+                    table.insert(parts, child)
+                end
+            end
+        end
+        for _, part in ipairs(parts) do
+            pcall(function()
+                if firetouchinterest then
+                    firetouchinterest(root, part, 0)
+                    task.wait(0.03)
+                    firetouchinterest(root, part, 1)
+                end
+            end)
+        end
+    end
+
+    local function HttpGet(url)
+        local function fromRequest(fn, options)
+            local ok, response = pcall(function()
+                return fn(options)
+            end)
+            if not ok then
+                return nil
+            end
+            if type(response) == 'string' then
+                return response
+            end
+            if type(response) == 'table' then
+                if type(response.Body) == 'string' then
+                    return response.Body
+                end
+                if type(response.body) == 'string' then
+                    return response.body
+                end
+            end
+            return nil
+        end
+
+        local options = { Url = url, Method = 'GET', Headers = { ['User-Agent'] = 'Roblox' } }
+        if syn and type(syn.request) == 'function' then
+            local body = fromRequest(syn.request, options)
+            if body then return body end
+        end
+        if type(request) == 'function' then
+            local body = fromRequest(request, options)
+            if body then return body end
+        end
+        if type(http_request) == 'function' then
+            local body = fromRequest(http_request, options)
+            if body then return body end
+        end
+        if type(HttpGetAsync) == 'function' then
+            local body = fromRequest(HttpGetAsync, options)
+            if body then return body end
+        end
+        local ok, body = pcall(function()
+            return HttpService:GetAsync(url)
+        end)
+        if ok and type(body) == 'string' then
+            return body
+        end
+        return nil
+    end
+
+    local function HopServer(reason)
+        if Hopping or Stopping then
+            return false
+        end
+        if os.clock() - LastHop < math.max(Config.HopDelay, 1) then
+            return false
+        end
+        LastHop = os.clock()
+        Hopping = true
+        StopTween()
+        Notify('Server hopping: ' .. tostring(reason or 'objective not found'))
+
+        local placeId = game.PlaceId
+        local jobId = game.JobId
+        local body = HttpGet('https://games.roblox.com/v1/games/' .. tostring(placeId) .. '/servers/Public?sortOrder=Asc&limit=100')
+        if type(body) == 'string' then
+            local okDecode, decoded = pcall(function()
+                return HttpService:JSONDecode(body)
+            end)
+            if okDecode and type(decoded) == 'table' and type(decoded.data) == 'table' then
+                local candidates = {}
+                for _, server in ipairs(decoded.data) do
+                    if type(server) == 'table' and server.id and server.id ~= jobId then
+                        local playing = tonumber(server.playing) or 0
+                        local capacity = tonumber(server.maxPlayers) or 0
+                        if capacity > 0 and playing < capacity then
+                            table.insert(candidates, server)
+                        end
+                    end
+                end
+                if #candidates > 0 then
+                    local chosen = candidates[math.random(1, #candidates)]
+                    local okTeleport = pcall(function()
+                        TeleportService:TeleportToPlaceInstance(placeId, chosen.id, LocalPlayer)
+                    end)
+                    if okTeleport then
+                        Hopping = false
+                        HopAttempts = 0
+                        return true
+                    end
+                end
+            end
+        end
+        pcall(function()
+            TeleportService:Teleport(placeId, LocalPlayer)
+        end)
+        Hopping = false
+        HopAttempts = 0
+        return true
+    end
+
+    local function MaybeHop(reason)
+        if not Config.AutoHop then
+            return false
+        end
+        if HopAttempts >= math.floor(Config.MaxHopAttempts) then
+            return false
+        end
+        if os.clock() - LastHop < math.max(Config.HopDelay, 1) then
+            return false
+        end
+        HopAttempts = HopAttempts + 1
+        return HopServer(reason)
+    end
+
+    local function StoreFruitTools()
+        if not Config.AutoStoreFruit or not CommF_ then
+            return
+        end
+        local backpack = LocalPlayer:FindFirstChild('Backpack')
+        if not backpack then
+            return
+        end
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if tool:IsA('Tool') and tool.ToolTip == 'Blox Fruit' then
+                pcall(function()
+                    CommF_:InvokeServer('StoreFruit', tool.Name, tool)
+                end)
+                task.wait(0.15)
+            end
+        end
+    end
+
+    local function AcceptQuest(quest)
+        if not Config.AutoQuest or not quest or not CommF_ then
+            return
+        end
+        pcall(function()
+            CommF_:InvokeServer('StartQuest', quest.q, quest.step)
+        end)
+    end
+
+    local function FarmTick()
+        if Busy or Stopping or not CharacterAlive() then
+            return
+        end
+        Busy = true
+        local level = GetLevel()
+        local sea = GetSea()
+        local quest = FindQuest(level, sea)
+        local targetName = Config.SelectedMonster
+        if targetName == 'Auto' or targetName == '' then
+            targetName = quest and quest.n or ''
+        end
+        local enemy = FindEnemy(targetName)
+        if enemy then
+            LastEnemySeen = os.clock()
+            local cf = GetInstanceCFrame(enemy)
+            if cf then
+                if (RootPart().Position - cf.Position).Magnitude > 2500 then
+                    RequestEntranceNear(cf.Position)
+                end
+                TweenToCF(cf, Config.FarmDistance)
+                task.wait(0.12)
+                AttackBurst()
+            end
+        elseif quest and Config.AutoFarm then
+            AcceptQuest(quest)
+            if (RootPart().Position - quest.mob).Magnitude > 2500 then
+                RequestEntranceNear(quest.mob)
+            end
+            TweenToPosition(quest.mob, Config.FarmDistance)
+            task.wait(0.2)
+            AttackBurst()
+            if Config.HopOnEmpty and os.clock() - LastEnemySeen > 12 then
+                MaybeHop('farm target missing')
+            end
+        end
+        Busy = false
+    end
+
+    local function BossTick()
+        if Busy or Stopping or not CharacterAlive() then
+            return
+        end
+        Busy = true
+        local boss = FindBoss()
+        if boss then
+            LastEnemySeen = os.clock()
+            local cf = GetInstanceCFrame(boss)
+            if cf then
+                if (RootPart().Position - cf.Position).Magnitude > 2500 then
+                    RequestEntranceNear(cf.Position)
+                end
+                TweenToCF(cf, Config.FarmDistance)
+                task.wait(0.12)
+                AttackBurst()
+            end
+        else
+            local position = NearestBossPosition()
+            if position then
+                if (RootPart().Position - position).Magnitude > 2500 then
+                    RequestEntranceNear(position)
+                end
+                TweenToPosition(position, math.max(Config.FarmDistance, 6))
+            end
+            if Config.HopOnEmpty and os.clock() - LastEnemySeen > 8 then
+                MaybeHop('boss not spawned')
+            end
+        end
+        Busy = false
+    end
+
+    local function ChestTick()
+        if Busy or Stopping or not CharacterAlive() then
+            return
+        end
+        Busy = true
+        local chest = FindPickup('Chest')
+        if chest then
+            local cf = GetInstanceCFrame(chest)
+            if cf then
+                TweenToCF(cf, 2)
+                task.wait(0.12)
+                TouchPickup(chest)
+            end
+        elseif Config.HopOnEmpty then
+            MaybeHop('no chest')
+        end
+        Busy = false
+    end
+
+    local function FruitTick()
+        if Busy or Stopping or not CharacterAlive() then
+            return
+        end
+        Busy = true
+        local fruit = FindPickup('Fruit')
+        if fruit then
+            local cf = GetInstanceCFrame(fruit)
+            if cf then
+                TweenToCF(cf, 2)
+                task.wait(0.12)
+                TouchPickup(fruit)
+            end
+        end
+        StoreFruitTools()
+        Busy = false
+    end
+
+    local STAT_MAP = {
+        Melee = 'Melee',
+        Defense = 'Defense',
+        ['Devil Fruit'] = 'Devil Fruit',
+        Sword = 'Sword',
+        Gun = 'Gun',
+    }
+
+    local function NextStat()
+        local order = Config.StatPriority
+        if type(order) ~= 'table' or #order == 0 then
+            order = DefaultConfig.StatPriority
+        end
+        for _, stat in ipairs(order) do
+            if STAT_MAP[stat] then
+                return STAT_MAP[stat]
+            end
+        end
+        return 'Melee'
+    end
+
+    local function StatTick()
+        if Stopping or not Config.AutoStats then
+            return
+        end
+        local points = GetStatPoints()
+        if points <= 0 then
+            return
+        end
+        local amount = Clamp(math.floor(Config.StatPointsPerTick), 1, 50)
+        for _ = 1, math.min(points, amount) do
+            local stat = NextStat()
+            local ok = Comm('Stat', stat, 1)
+            if not ok and StatsRemote then
+                pcall(function()
+                    StatsRemote:InvokeServer('AddStat', stat)
+                end)
+            end
+            task.wait(0.06)
+        end
+    end
+
+    local function RedeemCodesTick()
+        if not Config.AutoRedeemCodes or not CommF_ then
+            return
+        end
+        for _, code in ipairs(REDEEM_CODES) do
+            if Stopping then
+                return
+            end
+            pcall(function()
+                CommF_:InvokeServer('RedeemCode', code)
+            end)
+            task.wait(0.35)
+        end
+        Config.AutoRedeemCodes = false
+        pcall(SaveConfig)
+        Notify('Codes redeemed')
+    end
+
+    local function ClearHighlights()
+        for _, highlight in pairs(Highlights) do
+            pcall(function() highlight:Destroy() end)
+        end
+        ClearTable(Highlights)
+    end
+
+    local function ApplyHighlight(instance, color)
+        if not instance or instance:FindFirstChild('CokehubHighlight') then
+            return
+        end
+        local highlight = Instance.new('Highlight')
+        highlight.Name = 'CokehubHighlight'
+        highlight.FillColor = color
+        highlight.OutlineColor = Color3.new(1, 1, 1)
+        highlight.FillTransparency = 0.55
+        highlight.OutlineTransparency = 0.15
+        highlight.Adornee = instance
+        highlight.Parent = instance
+        Highlights[instance] = highlight
+    end
+
+    local function ESPLoop()
+        while not Stopping do
+            task.wait(1)
+            if not Config.ESP then
+                ClearHighlights()
+            else
+                if Config.ESPPlayers then
+                    for _, player in ipairs(Players:GetPlayers()) do
+                        if player ~= LocalPlayer and player.Character then
+                            ApplyHighlight(player.Character, Color3.fromRGB(0, 180, 255))
+                        end
+                    end
+                end
+                if Config.ESPEnemies then
+                    local enemies = Workspace:FindFirstChild('Enemies')
+                    if enemies then
+                        for _, enemy in ipairs(enemies:GetChildren()) do
+                            ApplyHighlight(enemy, Color3.fromRGB(255, 80, 80))
+                        end
+                    end
+                end
+                if Config.ESPFruits then
+                    for _, instance in ipairs(Workspace:GetDescendants()) do
+                        if string.find(instance.Name, 'Fruit', 1, true) and (instance:IsA('BasePart') or instance:IsA('Model')) then
+                            ApplyHighlight(instance, Color3.fromRGB(255, 210, 60))
+                        end
+                    end
+                end
+                if Config.ESPChests then
+                    for _, instance in ipairs(Workspace:GetDescendants()) do
+                        if string.find(instance.Name, 'Chest', 1, true) and (instance:IsA('BasePart') or instance:IsA('Model')) then
+                            ApplyHighlight(instance, Color3.fromRGB(120, 255, 140))
+                        end
+                    end
+                end
+                for instance, highlight in pairs(Highlights) do
+                    if not instance.Parent then
+                        pcall(function() highlight:Destroy() end)
+                        Highlights[instance] = nil
+                    end
+                end
+            end
+        end
+    end
+
+    local function ApplyCharacterSettings()
+        if not CharacterAlive() then
+            return
+        end
+        local hum = Humanoid()
+        pcall(function()
+            hum.WalkSpeed = Config.WalkSpeed
+            hum.JumpPower = Config.JumpPower
+        end)
+        if Config.NoClip then
+            ApplyNoClip()
+        end
+    end
+
+    local function StopAll()
+        Stopping = true
+        StopTween()
+        ClearHighlights()
+        ClearNoClip()
+        Notify('Runtime stopped')
+    end
+
+    local function SetMaster(state)
+        Config.Master = state and true or false
+        if UIHandle and UIHandle.Refresh then
+            pcall(UIHandle.Refresh)
+        end
+        pcall(SaveConfig)
+        Notify('Master ' .. (Config.Master and 'ON' or 'OFF'))
+    end
+
+    local function ToggleFlag(key, label)
+        Config[key] = not Config[key]
+        if UIHandle and UIHandle.Refresh then
+            pcall(UIHandle.Refresh)
+        end
+        pcall(SaveConfig)
+        if key == 'NoClip' then
+            if Config.NoClip then ApplyNoClip() else ClearNoClip() end
+        end
+        Notify(label .. ' ' .. (Config[key] and 'ON' or 'OFF'))
+    end
+
+    local Callbacks = {}
+    Callbacks.OnToggle = function(key, value)
+        pcall(SaveConfig)
+        if key == 'NoClip' then
+            if value then ApplyNoClip() else ClearNoClip() end
+        end
+        Notify(tostring(key) .. ' ' .. (value and 'ON' or 'OFF'))
+    end
+    Callbacks.OnChange = function(key, value)
+        pcall(SaveConfig)
+        if key == 'Theme' then
+            Notify('Theme ' .. tostring(value) .. ' applies fully after relaunch')
+        end
+    end
+    Callbacks.OnAction = function(name)
+        if name == 'SaveConfig' then
+            local ok = SaveConfig()
+            Notify(ok and 'Config saved' or 'Config save blocked')
+        elseif name == 'StopAll' then
+            StopAll()
+        elseif name == 'ServerHop' then
+            HopServer('ui request')
+        elseif name == 'ToggleMaster' then
+            SetMaster(not Config.Master)
+        elseif name == 'ToggleFarm' then
+            ToggleFlag('AutoFarm', 'Auto Farm')
+        elseif name == 'ToggleQuest' then
+            ToggleFlag('AutoQuest', 'Auto Quest')
+        elseif name == 'ToggleBoss' then
+            ToggleFlag('AutoBoss', 'Boss Farm')
+        elseif name == 'ToggleStats' then
+            ToggleFlag('AutoStats', 'Auto Stats')
+        elseif name == 'ToggleChest' then
+            ToggleFlag('AutoChest', 'Auto Chest')
+        elseif name == 'ToggleFruit' then
+            ToggleFlag('AutoFruit', 'Auto Fruit')
+        elseif name == 'ToggleESP' then
+            ToggleFlag('ESP', 'ESP')
+        elseif name == 'ToggleUI' then
+            if UIHandle and UIHandle.Toggle then
+                pcall(UIHandle.Toggle)
+            end
+        elseif name == 'RequestEntrance' then
+            local root = RootPart()
+            if root then
+                local ok = RequestEntranceNear(root.Position)
+                Notify(ok and 'Entrance requested' or 'Entrance unavailable')
+            end
+        end
+    end
+
+    UIHandle = ui.Build(Config, Callbacks, {
+        IsMobile = IsMobile,
+        IsIOS = IsIOS,
+        IsAndroid = IsAndroid,
+        RawPlatform = RawPlatform,
+        PlatformName = PlatformName,
+        PlatformTag = PlatformTag,
+        Executor = ExecutorName,
+    }, data)
+
+    if not IsMobile and Config.Hotkeys then
+        local HOTKEYS = {
+            [Enum.KeyCode.RightShift] = function() SetMaster(not Config.Master) end,
+            [Enum.KeyCode.F] = function() ToggleFlag('AutoFarm', 'Auto Farm') end,
+            [Enum.KeyCode.Q] = function() ToggleFlag('AutoQuest', 'Auto Quest') end,
+            [Enum.KeyCode.E] = function() ToggleFlag('AutoBoss', 'Boss Farm') end,
+            [Enum.KeyCode.T] = function() ToggleFlag('AutoStats', 'Auto Stats') end,
+            [Enum.KeyCode.C] = function() ToggleFlag('AutoChest', 'Auto Chest') end,
+            [Enum.KeyCode.V] = function() ToggleFlag('AutoFruit', 'Auto Fruit') end,
+            [Enum.KeyCode.G] = function() ToggleFlag('ESP', 'ESP') end,
+            [Enum.KeyCode.N] = function() ToggleFlag('NoClip', 'No Clip') end,
+            [Enum.KeyCode.H] = function() HopServer('hotkey request') end,
+            [Enum.KeyCode.P] = function()
+                if UIHandle and UIHandle.Toggle then
+                    pcall(UIHandle.Toggle)
+                end
+            end,
+            [Enum.KeyCode.R] = function()
+                local root = RootPart()
+                if root then
+                    local ok = RequestEntranceNear(root.Position)
+                    Notify(ok and 'Entrance requested' or 'Entrance unavailable')
+                end
+            end,
+            [Enum.KeyCode.X] = StopAll,
+        }
+
+        Connect(UserInputService.InputBegan, function(input, gameProcessed)
+            if gameProcessed or not Config.Hotkeys then
+                return
+            end
+            local action = HOTKEYS[input.KeyCode]
+            if action then
+                pcall(action)
+            end
+        end)
+
+        Connect(UserInputService.JumpRequest, function()
+            if Config.InfiniteJump and CharacterAlive() then
+                local hum = Humanoid()
+                pcall(function()
+                    hum:ChangeState(Enum.HumanoidStateType.Jumping)
+                end)
+            end
+        end)
+    end
+
+    local function MainLoop()
+        local taskIndex = 0
+        while not Stopping do
+            local waitTime = math.max(Config.LoopWait, 0.05)
+            task.wait(waitTime)
+            if Config.Master and CharacterAlive() then
+                ApplyCharacterSettings()
+                if Config.AutoRecover then
+                    local hum = Humanoid()
+                    if hum and hum.Health <= 0 then
+                        pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+                    end
+                end
+
+                local active = {}
+                if Config.AutoBoss then
+                    table.insert(active, 'boss')
+                elseif Config.AutoFarm or Config.AutoQuest then
+                    table.insert(active, 'farm')
+                end
+                if Config.AutoChest then
+                    table.insert(active, 'chest')
+                end
+                if Config.AutoFruit then
+                    table.insert(active, 'fruit')
+                end
+
+                if #active > 0 then
+                    taskIndex = (taskIndex % #active) + 1
+                    local selected = active[taskIndex]
+                    if selected == 'boss' then
+                        BossTick()
+                    elseif selected == 'farm' then
+                        FarmTick()
+                    elseif selected == 'chest' then
+                        ChestTick()
+                    elseif selected == 'fruit' then
+                        FruitTick()
+                    end
+                end
+            end
+        end
+    end
+
+    local function StatsLoop()
+        while not Stopping do
+            task.wait(0.5)
+            pcall(StatTick)
+        end
+    end
+
+    local function RedeemLoop()
+        task.wait(2)
+        pcall(RedeemCodesTick)
+    end
+
+    local function AntiAFKLoop()
+        while not Stopping do
+            task.wait(45)
+            if Config.AntiAFK then
+                pcall(function()
+                    VirtualUser:CaptureController()
+                    VirtualUser:ClickButton2(Vector2.new(0, 0))
+                end)
+            end
+        end
+    end
+
+    local function StatusLoop()
+        while not Stopping do
+            task.wait(0.3)
+            local taskName = 'Idle'
+            if Config.Master then
+                if Config.AutoBoss then taskName = 'Boss'
+                elseif Config.AutoFarm then taskName = 'Farm'
+                elseif Config.AutoQuest then taskName = 'Quest'
+                elseif Config.AutoChest then taskName = 'Chest'
+                elseif Config.AutoFruit then taskName = 'Fruit' end
+            end
+            StatusLabelText = string.format(
+                'Status: %s | Lv %d | Beli %d | Frag %d | Points %d | Sea %d | Job %s',
+                taskName,
+                GetLevel(),
+                GetBeli(),
+                GetFragments(),
+                GetStatPoints(),
+                GetSea(),
+                tostring(game.JobId):sub(1, 8)
+            )
+            if UIHandle and UIHandle.SetStatus then
+                pcall(UIHandle.SetStatus, StatusLabelText)
+            end
+        end
+    end
+
+    Connect(LocalPlayer.CharacterAdded, function()
+        task.wait(0.5)
+        ApplyCharacterSettings()
+    end)
+    Connect(Players.PlayerRemoving, function(player)
+        if player == LocalPlayer then
+            pcall(SaveConfig)
+        end
+    end)
+
+    local Runtime = {
+        Config = Config,
+        Platform = PlatformTag,
+        Executor = ExecutorName,
+        UI = UIHandle,
+        Save = SaveConfig,
+        Load = LoadConfig,
+        Hop = HopServer,
+        GetStatus = function() return StatusLabelText end,
+        RefreshUI = function()
+            if UIHandle and UIHandle.Refresh then
+                return UIHandle.Refresh()
+            end
+            return false
+        end,
+        UISummary = function()
+            if UIHandle and UIHandle.Summary then
+                return UIHandle.Summary()
+            end
+            return nil
+        end,
+        Stop = StopAll,
+    }
+
+    Env.__BloxFruitsRuntime = Runtime
+    Env.__BloxFruitsCleanup = function()
+        Stopping = true
+        StopTween()
+        DisconnectAll()
+        ClearHighlights()
+        ClearNoClip()
+        if UIHandle and UIHandle.Destroy then
+            pcall(UIHandle.Destroy)
+        end
+        Env.__BloxFruitsRuntime = nil
+        Env.__BloxFruitsCleanup = nil
+    end
+
+    ApplyCharacterSettings()
+    task.spawn(MainLoop)
+    task.spawn(StatsLoop)
+    task.spawn(RedeemLoop)
+    task.spawn(AntiAFKLoop)
+    task.spawn(ESPLoop)
+    task.spawn(StatusLoop)
+
+    Notify('Core loaded. Platform: ' .. PlatformTag)
+    print('[COKEHUB//BF] core ready at ' .. tostring(os.date()))
+
+    return Runtime
+end
+
+return Core
