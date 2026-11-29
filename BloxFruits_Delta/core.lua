@@ -132,6 +132,8 @@ function Core.Start(data, ui, platform, overrides)
     local LastQuestAction = 'boot'
     local LastQuestActionAt = os.clock()
     local LastQuestRequest = -1e9
+    local LastAbandonRequest = -1e9
+    local LastStartRequest = -1e9
     local LastScanPush = 0
     local SubmergedTraveling = false
     local SubmergedTraveled = false
@@ -199,6 +201,7 @@ function Core.Start(data, ui, platform, overrides)
         FastAttack = true,
         AttackDistance = 65,
         FastAttackCooldown = 0.01,
+        FastAttackDelay = 0,
         ESP = false,
         ESPPlayers = true,
         ESPEnemies = true,
@@ -458,7 +461,20 @@ function Core.Start(data, ui, platform, overrides)
 
     local function GetTeamName()
         local team = LocalPlayer:FindFirstChild('Team')
-        return team and string.lower(tostring(team.Name)) or 'pirates'
+        if not team then
+            return 'pirates'
+        end
+        local value = team.Value
+        if value and type(value) == 'userdata' then
+            local ok, name = pcall(function() return value.Name end)
+            if ok and type(name) == 'string' and name ~= '' then
+                return string.lower(name)
+            end
+        end
+        if value ~= nil and tostring(value) ~= '' then
+            return string.lower(tostring(value))
+        end
+        return string.lower(tostring(team.Name))
     end
 
     local function TeamMatches(quest)
@@ -930,6 +946,30 @@ function Core.Start(data, ui, platform, overrides)
         return SubmergedTraveled
     end
 
+    local ALLOWED_TOOL_TIPS = {
+        ['Melee'] = true,
+        ['Sword'] = true,
+        ['Gun'] = true,
+        ['Blox Fruit'] = true,
+        [''] = true,
+    }
+
+    local function ToolTipOf(tool)
+        if not tool then
+            return ''
+        end
+        local tip = tostring(tool.ToolTip or '')
+        if tip == '' then
+            local char = LocalPlayer.Character
+            local equipped = char and char:FindFirstChild('EquippedWeapon')
+            local value = equipped and equipped.Value
+            if value and value.ToolTip then
+                tip = tostring(value.ToolTip)
+            end
+        end
+        return tip
+    end
+
     local function EquipWeapon()
         if not CharacterAlive() then
             return false
@@ -937,30 +977,44 @@ function Core.Start(data, ui, platform, overrides)
         local desired = Config.WeaponType
         local char = LocalPlayer.Character
         local backpack = LocalPlayer:FindFirstChild('Backpack')
-        local candidates = {}
+        local current = char:FindFirstChildOfClass('Tool')
 
-        local function scan(container)
-            if not container then return end
-            for _, tool in ipairs(container:GetChildren()) do
-                if tool:IsA('Tool') and tool.ToolTip == desired then
-                    table.insert(candidates, tool)
-                end
+        if current then
+            local currentTip = ToolTipOf(current)
+            if currentTip == desired or ALLOWED_TOOL_TIPS[currentTip] then
+                return true
             end
         end
 
-        scan(backpack)
-        scan(char)
-        if #candidates == 0 then
-            return false
+        local function pick(container)
+            if not container then
+                return nil
+            end
+            local fallback = nil
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA('Tool') then
+                    local tip = ToolTipOf(tool)
+                    if tip == desired then
+                        return tool
+                    end
+                    if not fallback and ALLOWED_TOOL_TIPS[tip] then
+                        fallback = tool
+                    end
+                end
+            end
+            return fallback
         end
-        local tool = candidates[1]
-        local equipped = char:FindFirstChildOfClass('Tool')
-        if equipped and equipped.Name == tool.Name then
-            return true
+
+        local tool = pick(backpack) or pick(char)
+        if not tool then
+            return false
         end
         local hum = Humanoid()
         local ok = pcall(function() hum:EquipTool(tool) end)
-        return ok
+        if not ok then
+            return false
+        end
+        return char:FindFirstChildOfClass('Tool') ~= nil
     end
 
     local Combat = {
@@ -971,6 +1025,7 @@ function Core.Start(data, ui, platform, overrides)
         Combo = 0,
         ComboDebounce = 0,
         ShootDebounce = 0,
+        LastHitCount = 0,
     }
 
     local function Now()
@@ -992,6 +1047,9 @@ function Core.Start(data, ui, platform, overrides)
             pcall(function()
                 net = modules:WaitForChild('Net', 1)
             end)
+        end
+        if not net then
+            net = FindDescendantByNames(ReplicatedStorage, { 'Net' }, 240)
         end
         if not net then
             return false
@@ -1028,20 +1086,23 @@ function Core.Start(data, ui, platform, overrides)
     end
 
     local function AttackBurst()
-        if not CharacterAlive() then
-            return
-        end
         EquipWeapon()
         ClickBurst(2)
     end
 
-    local function CollectHits(distance, allowPlayers)
+    local function NormalizeCombatName(name)
+        local raw = tostring(name or '')
+        return raw:gsub('%s*%[Lv%.%s*%d+%]%s*$', '')
+    end
+
+    local function CollectHits(distance, allowPlayers, preferredName)
         local root = RootPart()
         if not root then
             return nil, {}
         end
         local primary = nil
         local hits = {}
+        local wanted = NormalizeCombatName(preferredName)
         local folders = { Workspace:FindFirstChild('Enemies') }
         if allowPlayers then
             table.insert(folders, Workspace:FindFirstChild('Characters'))
@@ -1054,21 +1115,19 @@ function Core.Start(data, ui, platform, overrides)
                     if scanLimit > 500 then
                         break
                     end
-                    if enemy ~= LocalPlayer.Character then
+                    if enemy ~= LocalPlayer.Character
+                        and (wanted == '' or NormalizeCombatName(enemy.Name) == wanted) then
                         local humanoid = enemy:FindFirstChildOfClass('Humanoid')
                             or enemy:FindFirstChild('Humanoid')
-                        if humanoid and humanoid.Health > 0 then
-                            local part = enemy:FindFirstChild('Head')
-                                or enemy:FindFirstChild('HumanoidRootPart')
-                                or enemy:FindFirstChildOfClass('BasePart')
-                            if part and part.Position then
-                                local targetDistance = (part.Position - root.Position).Magnitude
-                                if targetDistance <= distance then
-                                    if not primary then
-                                        primary = part
-                                    end
-                                    table.insert(hits, { enemy, part })
+                        local part = enemy:FindFirstChild('HumanoidRootPart')
+                            or enemy:FindFirstChildOfClass('BasePart')
+                        if humanoid and humanoid.Health > 0 and part and part.Position then
+                            local targetDistance = (part.Position - root.Position).Magnitude
+                            if targetDistance <= distance then
+                                if not primary then
+                                    primary = enemy:FindFirstChild('Head') or part
                                 end
+                                table.insert(hits, { enemy, part })
                             end
                         end
                     end
@@ -1078,6 +1137,7 @@ function Core.Start(data, ui, platform, overrides)
                 break
             end
         end
+        Combat.LastHitCount = #hits
         return primary, hits
     end
 
@@ -1094,33 +1154,113 @@ function Core.Start(data, ui, platform, overrides)
         return delta * (1 / magnitude)
     end
 
-    local function AutoClick()
+    local function CombatBlocked(tip)
+        local char = LocalPlayer.Character
+        if not char then
+            return true
+        end
+        local humanoid = Humanoid()
+        if humanoid and humanoid.Sit and tip ~= 'Gun' then
+            return true
+        end
+        local stun = char:FindFirstChild('Stun')
+        if stun and tonumber(stun.Value or 0) > 0 then
+            return true
+        end
+        local busy = char:FindFirstChild('Busy')
+        if busy and (busy.Value == true or tonumber(busy.Value or 0) > 0) then
+            return true
+        end
+        return false
+    end
+
+    local function FireBladeAttack(primary, hits)
+        RefreshCombatRemotes()
+        if not Combat.RegisterAttack or not Combat.RegisterHit then
+            ClickBurst(2)
+            return false
+        end
+        if not primary or #hits == 0 then
+            return false
+        end
+        local delay = tonumber(Config.FastAttackDelay) or 0
+        pcall(function()
+            Combat.RegisterAttack:FireServer(delay)
+        end)
+        local args = { [1] = primary, [2] = {} }
+        for index, hit in ipairs(hits) do
+            args[2][index] = { hit[1], hit[2] }
+        end
+        pcall(function()
+            Combat.RegisterHit:FireServer(unpackArgs(args, 1, 2))
+        end)
+        return true
+    end
+
+    local function FireGunAttack(tool, primary, hits)
+        if not primary then
+            return false
+        end
+        pcall(function()
+            tool:SetAttribute('LocalTotalShots', (tool:GetAttribute('LocalTotalShots') or 0) + 1)
+        end)
+        RefreshCombatRemotes()
+        if Combat.ShootGun then
+            local shots = 0
+            for _, hit in ipairs(hits) do
+                local part = hit[2]
+                if part and shots < 4 then
+                    pcall(function()
+                        Combat.ShootGun:FireServer(part.Position, { [1] = part })
+                    end)
+                    shots = shots + 1
+                end
+            end
+            if shots == 0 then
+                pcall(function()
+                    Combat.ShootGun:FireServer(primary.Position, { [1] = primary })
+                end)
+            end
+        end
+        local remoteEvent = tool:FindFirstChild('RemoteEvent')
+        if remoteEvent then
+            pcall(function()
+                remoteEvent:FireServer('TAP', primary.Position)
+            end)
+        end
+        ClickBurst(1)
+        return Combat.ShootGun ~= nil or remoteEvent ~= nil
+    end
+
+    local function AutoClick(preferredName)
         if not CharacterAlive() or not Config.FastAttack then
             return
         end
-        local now = Now()
-        if now - Combat.Debounce < math.max(Config.FastAttackCooldown, 0) then
+        if not EquipWeapon() then
             return
         end
-        EquipWeapon()
         local char = LocalPlayer.Character
-        local tool = char and char:FindFirstChildOfClass('Tool')
+        local tool = char:FindFirstChildOfClass('Tool')
         if not tool then
             return
         end
-        local tip = tostring(tool.ToolTip or '')
-        if tip == '' then
-            local equippedWeapon = char:FindFirstChild('EquippedWeapon')
-            if equippedWeapon and equippedWeapon.Value and equippedWeapon.Value.ToolTip then
-                tip = tostring(equippedWeapon.Value.ToolTip)
-            end
+        local tip = ToolTipOf(tool)
+        if CombatBlocked(tip) then
+            return
         end
-        local distance = math.max(Config.AttackDistance or 65, Config.KillRadius or 0)
-        local primary = CollectHits(distance, true)
+        local now = Now()
+        if now - Combat.Debounce < math.max(Config.FastAttackCooldown or 0, 0) then
+            return
+        end
+        local distance = math.max(tonumber(Config.AttackDistance) or 65, 1)
+        local primary, hits = CollectHits(distance, preferredName == nil, preferredName)
+        if not primary or #hits == 0 then
+            return
+        end
 
         if tip == 'Blox Fruit' then
             local leftClick = tool:FindFirstChild('LeftClickRemote')
-            if leftClick and primary then
+            if leftClick then
                 Combat.Combo = (now - Combat.ComboDebounce) <= 0.3 and Combat.Combo or 0
                 Combat.Combo = Combat.Combo >= 4 and 1 or Combat.Combo + 1
                 Combat.ComboDebounce = now
@@ -1130,44 +1270,24 @@ function Core.Start(data, ui, platform, overrides)
                 Combat.Debounce = now
                 return
             end
-        elseif tip == 'Gun' then
-            if primary then
-                pcall(function()
-                    tool:SetAttribute('LocalTotalShots', (tool:GetAttribute('LocalTotalShots') or 0) + 1)
-                end)
-                RefreshCombatRemotes()
-                if Combat.ShootGun then
-                    pcall(function()
-                        Combat.ShootGun:FireServer(primary.Position, { [1] = primary })
-                    end)
-                end
-                local remoteEvent = tool:FindFirstChild('RemoteEvent')
-                if remoteEvent then
-                    pcall(function()
-                        remoteEvent:FireServer('TAP', primary.Position)
-                    end)
-                end
-                Combat.Debounce = now
-                ClickBurst(1)
-                return
-            end
-        end
-
-        if (tip == 'Melee' or tip == 'Sword' or tip == '' or tip == 'Blox Fruit') and primary then
-            RefreshCombatRemotes()
-            local cooldown = tool:FindFirstChild('Cooldown') and tonumber(tool.Cooldown.Value) or 0.125
-            if Combat.RegisterAttack then
-                pcall(function()
-                    Combat.RegisterAttack:FireServer(cooldown)
-                end)
-            end
-            if Combat.RegisterHit then
-                pcall(function()
-                    Combat.RegisterHit:FireServer(primary, {})
-                end)
-            end
+            FireBladeAttack(primary, hits)
             Combat.Debounce = now
             ClickBurst(1)
+            return
+        end
+
+        if tip == 'Gun' then
+            if FireGunAttack(tool, primary, hits) then
+                Combat.Debounce = now
+            end
+            return
+        end
+
+        if tip == 'Melee' or tip == 'Sword' or tip == '' then
+            if FireBladeAttack(primary, hits) then
+                Combat.Debounce = now
+                ClickBurst(1)
+            end
         end
     end
 
@@ -1568,17 +1688,32 @@ function Core.Start(data, ui, platform, overrides)
             .. tostring(quest.mon or quest.n) .. ':' .. tostring(quest.team or '')
     end
 
+    local function QuestConfirmed(quest)
+        if not quest then
+            return false, '', false
+        end
+        local gui = QuestGui()
+        local visible, title = QuestState(gui)
+        return visible == true and QuestMatches(quest, title), title, visible
+    end
+
     local function AbandonQuestNow()
-        if os.clock() - LastQuestRequest < 0.5 then
+        if not RefreshRemotes() then
+            SetQuestAction('AbandonQuest blocked: CommF_ missing')
             return false
         end
-        LastQuestRequest = os.clock()
+        if os.clock() - LastAbandonRequest < 0.2 then
+            return true
+        end
+        LastAbandonRequest = os.clock()
         SetQuestAction('AbandonQuest')
-        local ok = Comm('AbandonQuest')
+        local ok, result = Comm('AbandonQuest')
         if ok then
             ActiveQuestKey = nil
             QuestStage = 'npc'
             SetQuestAction('AbandonQuest ok')
+        else
+            SetQuestAction('AbandonQuest failed: ' .. tostring(result))
         end
         return ok
     end
@@ -1589,21 +1724,52 @@ function Core.Start(data, ui, platform, overrides)
             SetQuestAction('StartQuest blocked: CommF_ missing')
             return false
         end
-        if os.clock() - LastQuestRequest < 0.5 then
+        if os.clock() - LastStartRequest < 0.1 then
             return true
         end
-        LastQuestRequest = os.clock()
-        SetQuestAction('SetSpawnPoint + StartQuest ' .. tostring(quest.q) .. ':' .. tostring(quest.step))
-        pcall(function() CommF_:InvokeServer('SetSpawnPoint') end)
-        task.wait(0.15)
+        LastStartRequest = os.clock()
+
+        local npcPosition = QuestNpcPosition(quest)
+        if npcPosition and DistanceTo(npcPosition) > 8 then
+            SetQuestAction('StartQuest travel NPC ' .. tostring(quest.n or quest.mon))
+            if not GoToExact(npcPosition, 8, 2) then
+                SetQuestAction('StartQuest NPC travel timeout')
+            end
+        end
+        task.wait(0.1)
+
+        SetQuestAction('StartQuest ' .. tostring(quest.q) .. ':' .. tostring(quest.step))
         local ok, result = Comm('StartQuest', quest.q, quest.step)
-        if ok then
-            ActiveQuestKey = QuestKey(quest)
-            QuestStage = 'mob'
-            SetQuestAction('Quest started ' .. tostring(quest.q) .. ':' .. tostring(quest.step))
-            Notify('Quest started: ' .. tostring(quest.mon or quest.n))
-        else
+        if not ok then
             SetQuestAction('StartQuest failed: ' .. tostring(result))
+            return false
+        end
+        ActiveQuestKey = QuestKey(quest)
+        QuestStage = 'mob'
+        LastQuestRequest = os.clock()
+
+        task.wait(0.35)
+        local confirmed, title, visible = QuestConfirmed(quest)
+        if not confirmed then
+            SetQuestAction(string.format('Quest recheck visible=%s title=%s', tostring(visible), tostring(title)))
+            if npcPosition and DistanceTo(npcPosition) > 8 then
+                GoToExact(npcPosition, 8, 2)
+            end
+            task.wait(0.2)
+            local retryOk, retryResult = Comm('StartQuest', quest.q, quest.step)
+            if retryOk then
+                ok = true
+                result = retryResult
+            end
+            task.wait(0.35)
+            confirmed = QuestConfirmed(quest)
+        end
+
+        if confirmed then
+            SetQuestAction('Quest confirmed ' .. tostring(quest.q) .. ':' .. tostring(quest.step))
+            Notify('Quest accepted: ' .. tostring(quest.mon or quest.n))
+        else
+            SetQuestAction('Quest started but GUI unconfirmed')
         end
         return ok
     end
@@ -1728,7 +1894,7 @@ function Core.Start(data, ui, platform, overrides)
         end
         BringMobsNear(cf.Position, enemy.Name, 5)
         EquipWeapon()
-        AutoClick()
+        AutoClick(enemy.Name)
         return true
     end
 
@@ -1743,12 +1909,14 @@ function Core.Start(data, ui, platform, overrides)
         local key = QuestKey(quest)
         local selectedMonster = Config.SelectedMonster
         local autoSelected = selectedMonster == 'Auto' or selectedMonster == '' or selectedMonster == nil
-        local wantsQuest = Config.AutoQuest or (Config.AutoFarm and autoSelected)
+        local wantsQuest = autoSelected and (Config.AutoQuest or Config.AutoFarm)
 
         if key ~= ActiveQuestKey then
             ActiveQuestKey = key
             QuestStage = 'npc'
             LastQuestRequest = -1e9
+            LastAbandonRequest = -1e9
+            LastStartRequest = -1e9
         end
 
         if Config.AutoFarm or Config.AutoQuest then
@@ -1765,20 +1933,19 @@ function Core.Start(data, ui, platform, overrides)
             tostring(questGuiPath), tostring(questTitlePath), tostring(questTitle)
         )
         SetQuestAction('tick')
-        if questVisible and questTitle ~= '' and quest and not QuestMatches(quest, questTitle) then
+        local questActive = questVisible == true and QuestMatches(quest, questTitle)
+        local titleMismatch = questVisible == true and type(questTitle) == 'string' and questTitle ~= ''
+            and quest ~= nil and not QuestMatches(quest, questTitle)
+        if titleMismatch then
             AbandonQuestNow()
-            questVisible = false
-            task.wait(0.15)
+            questActive = false
+            task.wait(0.2)
         end
 
-        if wantsQuest and quest and not questVisible then
-            if GoQuestNPC(quest) then
-                task.wait(0.1)
-                local npcPosition = QuestNpcPosition(quest)
-                if npcPosition and DistanceTo(npcPosition) <= 10 then
-                    StartQuestNow(quest)
-                end
-            end
+        if wantsQuest and quest and not questActive then
+            GoQuestNPC(quest)
+            task.wait(0.1)
+            StartQuestNow(quest)
             Busy = false
             return
         end
@@ -1792,7 +1959,7 @@ function Core.Start(data, ui, platform, overrides)
             if GoQuestMob(quest) then
                 task.wait(0.12)
                 EquipWeapon()
-                AutoClick()
+                AutoClick(targetName)
             end
             if Config.HopOnEmpty and os.clock() - LastEnemySeen > 12 then
                 MaybeHop('farm target missing')
@@ -2070,6 +2237,9 @@ function Core.Start(data, ui, platform, overrides)
             autoQuest = Config.AutoQuest == true,
             fastAttack = Config.FastAttack == true,
             selectedMonster = tostring(Config.SelectedMonster),
+            questActive = QuestConfirmed(quest),
+            tool = ToolTipOf(LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass('Tool')),
+            hitCount = Combat.LastHitCount,
             questRows = #QUEST_TABLE,
             quest = quest and string.format('%s/%s %s [%d-%d]',
                 tostring(quest.q), tostring(quest.step), tostring(quest.mon or quest.n),
@@ -2103,8 +2273,8 @@ function Core.Start(data, ui, platform, overrides)
             'selected=' .. report.selectedMonster .. ' questRows=' .. tostring(report.questRows) .. ' quest=' .. report.quest,
             'npc=' .. report.npc .. ' npcPos=' .. report.npcPosition .. ' npcDist=' .. report.npcDistance,
             'mobPos=' .. report.mobPosition .. ' mobDist=' .. report.mobDistance .. ' enemies=' .. tostring(report.enemiesAlive) .. ' questEnemies=' .. tostring(report.questEnemiesAlive),
-            'gui=' .. report.questGui .. ' visible=' .. tostring(report.questVisible) .. ' titlePath=' .. report.questTitlePath .. ' title=' .. report.questTitle,
-            'commF=' .. report.commF .. ' registerAttack=' .. report.registerAttack .. ' registerHit=' .. report.registerHit .. ' shootGun=' .. report.shootGun,
+            'gui=' .. report.questGui .. ' visible=' .. tostring(report.questVisible) .. ' active=' .. tostring(report.questActive) .. ' titlePath=' .. report.questTitlePath .. ' title=' .. report.questTitle,
+            'tool=' .. report.tool .. ' hits=' .. tostring(report.hitCount) .. ' commF=' .. report.commF .. ' registerAttack=' .. report.registerAttack .. ' registerHit=' .. report.registerHit .. ' shootGun=' .. report.shootGun,
             'carrier=' .. report.travelCarrier .. ' active=' .. tostring(report.travelActive),
             'last=' .. report.lastQuestAction,
         }, '\n')
