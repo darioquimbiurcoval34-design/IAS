@@ -453,6 +453,19 @@ function Core.Start(data, ui, platform, overrides)
         return ok
     end
 
+    local function SmartGoTo(position, offsetY)
+        if not position then
+            return false
+        end
+        if DistanceTo(position) > 500 then
+            RequestEntranceNear(position)
+        end
+        if DistanceTo(position) > 1500 then
+            return SafeTeleport(position, offsetY)
+        end
+        return TweenToPosition(position, offsetY)
+    end
+
     local function EquipWeapon()
         if not CharacterAlive() then
             return false
@@ -975,10 +988,8 @@ function Core.Start(data, ui, platform, overrides)
         end
         ActiveQuestKey = QuestKey(quest)
         QuestStage = 'npc'
-        if DistanceTo(quest.npc) > 2500 then
-            RequestEntranceNear(quest.npc)
-        end
-        return TweenToPosition(quest.npc, math.min(Config.FarmDistance, 5))
+        RequestEntranceNear(quest.npc)
+        return SmartGoTo(quest.npc, math.min(Config.FarmDistance, 5))
     end
 
     local function GoQuestMob(quest)
@@ -986,10 +997,8 @@ function Core.Start(data, ui, platform, overrides)
         if not quest or not quest.mob then
             return false
         end
-        if DistanceTo(quest.mob) > 2500 then
-            RequestEntranceNear(quest.mob)
-        end
-        return TweenToPosition(quest.mob, Config.FarmDistance)
+        RequestEntranceNear(quest.mob)
+        return SmartGoTo(quest.mob, Config.FarmDistance)
     end
 
     local function FarmTick()
@@ -1013,10 +1022,8 @@ function Core.Start(data, ui, platform, overrides)
                 StartQuestNow(quest)
             end
             if DistanceTo(quest.npc) > Config.FarmDistance + 4 then
-                if DistanceTo(quest.npc) > 2500 then
-                    RequestEntranceNear(quest.npc)
-                end
-                TweenToPosition(quest.npc, math.min(Config.FarmDistance, 5))
+                RequestEntranceNear(quest.npc)
+                SmartGoTo(quest.npc, math.min(Config.FarmDistance, 5))
             else
                 QuestStage = 'mob'
             end
@@ -1033,10 +1040,14 @@ function Core.Start(data, ui, platform, overrides)
             LastEnemySeen = os.clock()
             local cf = GetInstanceCFrame(enemy)
             if cf then
-                if (RootPart().Position - cf.Position).Magnitude > 2500 then
+                if (RootPart().Position - cf.Position).Magnitude > 500 then
                     RequestEntranceNear(cf.Position)
                 end
-                TweenToCF(cf, Config.FarmDistance)
+                if (RootPart().Position - cf.Position).Magnitude > 1500 then
+                    SafeTeleport(cf.Position, Config.FarmDistance)
+                else
+                    TweenToCF(cf, Config.FarmDistance)
+                end
                 task.wait(0.12)
                 AttackBurst()
                 AutoClick()
@@ -1045,10 +1056,8 @@ function Core.Start(data, ui, platform, overrides)
             if Config.AutoQuest and os.clock() - LastQuestRequest > 5 then
                 StartQuestNow(quest)
             end
-            if DistanceTo(quest.mob) > 2500 then
-                RequestEntranceNear(quest.mob)
-            end
-            TweenToPosition(quest.mob, Config.FarmDistance)
+            RequestEntranceNear(quest.mob)
+            SmartGoTo(quest.mob, Config.FarmDistance)
             task.wait(0.2)
             AttackBurst()
             AutoClick()
@@ -1069,10 +1078,14 @@ function Core.Start(data, ui, platform, overrides)
             LastEnemySeen = os.clock()
             local cf = GetInstanceCFrame(boss)
             if cf then
-                if (RootPart().Position - cf.Position).Magnitude > 2500 then
+                if (RootPart().Position - cf.Position).Magnitude > 500 then
                     RequestEntranceNear(cf.Position)
                 end
-                TweenToCF(cf, Config.FarmDistance)
+                if (RootPart().Position - cf.Position).Magnitude > 1500 then
+                    SafeTeleport(cf.Position, Config.FarmDistance)
+                else
+                    TweenToCF(cf, Config.FarmDistance)
+                end
                 task.wait(0.12)
                 AttackBurst()
                 AutoClick()
@@ -1080,10 +1093,10 @@ function Core.Start(data, ui, platform, overrides)
         else
             local position = NearestBossPosition()
             if position then
-                if (RootPart().Position - position).Magnitude > 2500 then
+                if (RootPart().Position - position).Magnitude > 500 then
                     RequestEntranceNear(position)
                 end
-                TweenToPosition(position, math.max(Config.FarmDistance, 6))
+                SmartGoTo(position, math.max(Config.FarmDistance, 6))
             end
             if Config.HopOnEmpty and os.clock() - LastEnemySeen > 8 then
                 MaybeHop('boss not spawned')
