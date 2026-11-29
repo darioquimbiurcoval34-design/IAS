@@ -11,7 +11,7 @@
     It loads load.lua, data.lua, ui.lua, core.lua and serverhop.lua.
 ]]
 
-local RAW_BASE = 'FILL: https://raw.githubusercontent.com/USER/REPO/main/'
+local RAW_BASE = 'https://raw.githubusercontent.com/darioquimbiurcoval34-design/IAS/main/BloxFruits_Delta/'
 
 local Env = (getgenv and getgenv()) or _G
 local BASE = Env.COKEHUB_BF_BASE_URL or RAW_BASE

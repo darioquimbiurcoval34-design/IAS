@@ -35,9 +35,15 @@ La URL debe terminar en `/`.
 Opción de una línea:
 
 1. Abrir `RAW_ONE_LINE.lua`.
-2. Reemplazar la URL `FILL:` por tu raw base terminada en `/`.
+2. Ya trae la URL real del repo terminada en `/`.
 3. Pegar esa única línea en Delta.
 4. Ejecutar.
+
+URL base actual:
+
+```text
+https://raw.githubusercontent.com/darioquimbiurcoval34-design/IAS/main/BloxFruits_Delta/
+```
 
 Opción legible:
 
