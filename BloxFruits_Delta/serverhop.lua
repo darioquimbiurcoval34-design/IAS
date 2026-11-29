@@ -55,10 +55,12 @@ local CONFIG = {
     MaxFinds = 12,
     StopOnFind = true,
     Auto = false,
+    Integrated = false,
     Targets = {
-        { Name = 'Fruit', Patterns = { 'Fruit', 'Blox Fruit', 'Kitsune Fruit', 'Dragon Fruit', 'Dough Fruit', 'Leviathan', 'Spirit Fruit', 'Magma Fruit', 'Buddha Fruit', 'Shadow Fruit' } },
+        { Name = 'Fruit', Patterns = { 'Fruit', 'Blox Fruit', 'Kitsune Fruit', 'Dragon Fruit', 'Dough Fruit', 'Leviathan', 'Spirit Fruit', 'Magma Fruit', 'Buddha Fruit', 'Shadow Fruit', 'Spin', 'Flame', 'Ice', 'Sand', 'Dark', 'Rubber', 'Bomb', 'Spring' } },
         { Name = 'Chest', Patterns = { 'Chest', 'Chest1', 'Chest2', 'Chest3', 'Chest4' } },
-        { Name = 'Boss', Patterns = { 'Buggy', 'Choo Choo', 'Skeleton Commander', 'Suzaku', 'rip_indra', 'Dough King', 'Cake Prince', 'Kitsune Queen', 'Terror Machete', 'Leviathan', 'Beautiful Pirate', 'Long Ma', 'Demon Remnant' } },
+        { Name = 'Boss', Patterns = { 'Buggy', 'Choo Choo', 'Skeleton Commander', 'Suzaku', 'rip_indra', 'Dough King', 'Cake Prince', 'Kitsune Queen', 'Terror Machete', 'Leviathan', 'Beautiful Pirate', 'Long Ma', 'Demon Remnant', 'Jeremy Hector' } },
+        { Name = 'Item', Patterns = { 'Tool', 'Microchip', 'Bone', 'Electric Wing', 'Electrical Cable', 'Radio', 'Cipher Puzzle Piece', 'Dragon Egg', 'Research Material', 'Observation', 'Race Awakening', 'Key', 'Cake Gate' } },
     },
 }
 
@@ -633,7 +635,7 @@ local function BuildUI()
         Size = UDim2.new(1, -20, 0, 52),
         Position = UDim2.new(0, 10, 0, 94),
         BackgroundTransparency = 1,
-        Text = 'Targets: Fruit | Chest | Boss\nKeys: J hop | K scan | L auto | X stop | P UI',
+        Text = 'Targets: Fruit | Chest | Boss | Item\nKeys: J hop | K scan | L auto | X stop | P UI',
         TextColor3 = SILVER,
         Font = Enum.Font.Gotham,
         TextSize = 11,
@@ -782,31 +784,42 @@ function ServerHop.Start(overrides)
         end
     end
     CONFIG.PlaceId = tonumber(CONFIG.PlaceId) or game.PlaceId
+    CONFIG.Integrated = CONFIG.Integrated and true or false
 
-    BuildUI()
+    local coreRuntime = Env.__BloxFruitsRuntime
+    if type(coreRuntime) == 'table' then
+        CONFIG.Integrated = true
+    end
 
-    if UserInputService and UserInputService.InputBegan then
-        Connect(UserInputService.InputBegan, function(input, gameProcessed)
-            if gameProcessed then return end
-            local code = input and input.KeyCode
-            if code == Enum.KeyCode.J then
-                Hop('hotkey J')
-            elseif code == Enum.KeyCode.K then
-                Scan()
-            elseif code == Enum.KeyCode.L then
-                SetAuto(not CONFIG.Auto)
-            elseif code == Enum.KeyCode.X then
-                Stop()
-            elseif code == Enum.KeyCode.P and STATE.ScreenGui then
-                STATE.ScreenGui.Enabled = not STATE.ScreenGui.Enabled
-            end
-        end)
+    if not CONFIG.Integrated then
+        BuildUI()
+
+        if UserInputService and UserInputService.InputBegan then
+            Connect(UserInputService.InputBegan, function(input, gameProcessed)
+                if gameProcessed then return end
+                local code = input and input.KeyCode
+                if code == Enum.KeyCode.J then
+                    Hop('hotkey J')
+                elseif code == Enum.KeyCode.K then
+                    Scan()
+                elseif code == Enum.KeyCode.L then
+                    SetAuto(not CONFIG.Auto)
+                elseif code == Enum.KeyCode.X then
+                    Stop()
+                elseif code == Enum.KeyCode.P and STATE.ScreenGui then
+                    STATE.ScreenGui.Enabled = not STATE.ScreenGui.Enabled
+                end
+            end)
+        end
     end
 
     Env.COKEHUB_SERVER_HOP = Runtime
-    Notify('ready | place ' .. tostring(CONFIG.PlaceId) .. ' | job ' .. tostring(game.JobId))
+    Notify('ready | ' .. (CONFIG.Integrated and 'main panel' or 'standalone panel')
+        .. ' | place ' .. tostring(CONFIG.PlaceId) .. ' | job ' .. tostring(game.JobId))
     return Runtime
 end
+
+Runtime.Start = ServerHop.Start
 
 local previousRuntime = Env.COKEHUB_SERVER_HOP
 if type(previousRuntime) == 'table' and type(previousRuntime.Destroy) == 'function' then

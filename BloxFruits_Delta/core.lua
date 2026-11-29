@@ -116,6 +116,10 @@ function Core.Start(data, ui, platform, overrides)
     local LastHop = 0
     local LastNotify = 0
     local HopAttempts = 0
+    local ActiveQuestKey = nil
+    local QuestStage = 'npc'
+    local LastQuestRequest = 0
+    local LastScanPush = 0
     local UIHandle = nil
 
     local function Connect(signal, fn)
@@ -279,7 +283,7 @@ function Core.Start(data, ui, platform, overrides)
         end
         local args = { ... }
         local ok, result = pcall(function()
-            return CommF_:InvokeServer(method, unpackArgs(args))
+            return CommF_:InvokeServer(method, unpackArgs(args, 1, #args))
         end)
         if not ok then
             return false, result
@@ -792,6 +796,70 @@ function Core.Start(data, ui, platform, overrides)
         return true
     end
 
+    local function GetHopRuntime()
+        local hop = Env.COKEHUB_SERVER_HOP
+        if type(hop) == 'table' then
+            return hop
+        end
+        return nil
+    end
+
+    local function RequestHop(reason)
+        local hop = GetHopRuntime()
+        if hop and type(hop.Hop) == 'function' then
+            local ok, result = pcall(hop.Hop, reason)
+            if ok then
+                return result
+            end
+            return false
+        end
+        return HopServer(reason)
+    end
+
+    local function ScanTargets()
+        local hop = GetHopRuntime()
+        local report = nil
+        if hop and type(hop.Scan) == 'function' then
+            local ok, result = pcall(hop.Scan)
+            if ok and type(result) == 'table' then
+                report = result
+            end
+        end
+        if not report then
+            report = {
+                total = 0,
+                counts = {},
+                found = {},
+                text = 'SCAN: hop runtime not ready',
+            }
+        end
+        if UIHandle and type(UIHandle.SetScanReport) == 'function' then
+            pcall(UIHandle.SetScanReport, report)
+        end
+        return report
+    end
+
+    local function SetHopAuto(enabled)
+        Config.AutoHop = enabled and true or false
+        local hop = GetHopRuntime()
+        if hop and type(hop.SetAuto) == 'function' then
+            local ok, result = pcall(hop.SetAuto, Config.AutoHop)
+            if ok then
+                return result
+            end
+        end
+        return Config.AutoHop
+    end
+
+    local function StopHop()
+        Config.AutoHop = false
+        local hop = GetHopRuntime()
+        if hop and type(hop.Stop) == 'function' then
+            pcall(hop.Stop)
+        end
+        return true
+    end
+
     local function MaybeHop(reason)
         if not Config.AutoHop then
             return false
@@ -803,7 +871,7 @@ function Core.Start(data, ui, platform, overrides)
             return false
         end
         HopAttempts = HopAttempts + 1
-        return HopServer(reason)
+        return RequestHop(reason)
     end
 
     local function StoreFruitTools()
@@ -824,13 +892,65 @@ function Core.Start(data, ui, platform, overrides)
         end
     end
 
-    local function AcceptQuest(quest)
-        if not Config.AutoQuest or not quest or not CommF_ then
-            return
+    local function QuestKey(quest)
+        if not quest then
+            return ''
         end
-        pcall(function()
-            CommF_:InvokeServer('StartQuest', quest.q, quest.step)
-        end)
+        return tostring(quest.q) .. ':' .. tostring(quest.step) .. ':' .. tostring(quest.n)
+    end
+
+    local function DistanceTo(position)
+        local root = RootPart()
+        if not root or not position then
+            return math.huge
+        end
+        return (root.Position - position).Magnitude
+    end
+
+    local function StartQuestNow(quest)
+        quest = quest or FindQuest(GetLevel(), GetSea())
+        if not quest or not RefreshRemotes() then
+            return false
+        end
+        if os.clock() - LastQuestRequest < 0.5 then
+            return true
+        end
+        LastQuestRequest = os.clock()
+        local ok = Comm('StartQuest', quest.q, quest.step)
+        if ok then
+            ActiveQuestKey = QuestKey(quest)
+            QuestStage = 'mob'
+            Notify('Quest started: ' .. tostring(quest.n))
+        end
+        return ok
+    end
+
+    local function AcceptQuest(quest)
+        return StartQuestNow(quest)
+    end
+
+    local function GoQuestNPC(quest)
+        quest = quest or FindQuest(GetLevel(), GetSea())
+        if not quest or not quest.npc then
+            return false
+        end
+        ActiveQuestKey = QuestKey(quest)
+        QuestStage = 'npc'
+        if DistanceTo(quest.npc) > 2500 then
+            RequestEntranceNear(quest.npc)
+        end
+        return TweenToPosition(quest.npc, math.min(Config.FarmDistance, 5))
+    end
+
+    local function GoQuestMob(quest)
+        quest = quest or FindQuest(GetLevel(), GetSea())
+        if not quest or not quest.mob then
+            return false
+        end
+        if DistanceTo(quest.mob) > 2500 then
+            RequestEntranceNear(quest.mob)
+        end
+        return TweenToPosition(quest.mob, Config.FarmDistance)
     end
 
     local function FarmTick()
@@ -841,6 +961,30 @@ function Core.Start(data, ui, platform, overrides)
         local level = GetLevel()
         local sea = GetSea()
         local quest = FindQuest(level, sea)
+        local key = QuestKey(quest)
+
+        if key ~= ActiveQuestKey then
+            ActiveQuestKey = key
+            QuestStage = 'npc'
+            LastQuestRequest = 0
+        end
+
+        if Config.AutoQuest and quest and QuestStage == 'npc' then
+            if os.clock() - LastQuestRequest > 2 then
+                StartQuestNow(quest)
+            end
+            if DistanceTo(quest.npc) > Config.FarmDistance + 4 then
+                if DistanceTo(quest.npc) > 2500 then
+                    RequestEntranceNear(quest.npc)
+                end
+                TweenToPosition(quest.npc, math.min(Config.FarmDistance, 5))
+            else
+                QuestStage = 'mob'
+            end
+            Busy = false
+            return
+        end
+
         local targetName = Config.SelectedMonster
         if targetName == 'Auto' or targetName == '' then
             targetName = quest and quest.n or ''
@@ -857,9 +1001,11 @@ function Core.Start(data, ui, platform, overrides)
                 task.wait(0.12)
                 AttackBurst()
             end
-        elseif quest and Config.AutoFarm then
-            AcceptQuest(quest)
-            if (RootPart().Position - quest.mob).Magnitude > 2500 then
+        elseif quest and (Config.AutoFarm or Config.AutoQuest) then
+            if Config.AutoQuest and os.clock() - LastQuestRequest > 5 then
+                StartQuestNow(quest)
+            end
+            if DistanceTo(quest.mob) > 2500 then
                 RequestEntranceNear(quest.mob)
             end
             TweenToPosition(quest.mob, Config.FarmDistance)
@@ -1087,6 +1233,7 @@ function Core.Start(data, ui, platform, overrides)
         StopTween()
         ClearHighlights()
         ClearNoClip()
+        pcall(StopHop)
         Notify('Runtime stopped')
     end
 
@@ -1116,6 +1263,8 @@ function Core.Start(data, ui, platform, overrides)
         pcall(SaveConfig)
         if key == 'NoClip' then
             if value then ApplyNoClip() else ClearNoClip() end
+        elseif key == 'AutoHop' then
+            pcall(SetHopAuto, value)
         end
         Notify(tostring(key) .. ' ' .. (value and 'ON' or 'OFF'))
     end
@@ -1131,8 +1280,26 @@ function Core.Start(data, ui, platform, overrides)
             Notify(ok and 'Config saved' or 'Config save blocked')
         elseif name == 'StopAll' then
             StopAll()
-        elseif name == 'ServerHop' then
-            HopServer('ui request')
+        elseif name == 'ServerHop' or name == 'HopNow' then
+            RequestHop('ui request')
+        elseif name == 'ScanTargets' then
+            ScanTargets()
+        elseif name == 'AutoHopOn' then
+            SetHopAuto(true)
+        elseif name == 'AutoHopOff' or name == 'StopHop' then
+            StopHop()
+        elseif name == 'GoQuestNPC' then
+            local quest = FindQuest(GetLevel(), GetSea())
+            if quest and quest.npc then
+                GoQuestNPC(quest)
+                Notify('Going to NPC: ' .. tostring(quest.n))
+            else
+                Notify('Quest NPC unavailable')
+            end
+        elseif name == 'StartQuestNow' then
+            if not StartQuestNow() then
+                Notify('Quest start unavailable')
+            end
         elseif name == 'ToggleMaster' then
             SetMaster(not Config.Master)
         elseif name == 'ToggleFarm' then
@@ -1183,7 +1350,9 @@ function Core.Start(data, ui, platform, overrides)
             [Enum.KeyCode.V] = function() ToggleFlag('AutoFruit', 'Auto Fruit') end,
             [Enum.KeyCode.G] = function() ToggleFlag('ESP', 'ESP') end,
             [Enum.KeyCode.N] = function() ToggleFlag('NoClip', 'No Clip') end,
-            [Enum.KeyCode.H] = function() HopServer('hotkey request') end,
+            [Enum.KeyCode.H] = function() RequestHop('hotkey H') end,
+            [Enum.KeyCode.K] = function() ScanTargets() end,
+            [Enum.KeyCode.L] = function() SetHopAuto(not Config.AutoHop) end,
             [Enum.KeyCode.P] = function()
                 if UIHandle and UIHandle.Toggle then
                     pcall(UIHandle.Toggle)
@@ -1311,6 +1480,16 @@ function Core.Start(data, ui, platform, overrides)
             if UIHandle and UIHandle.SetStatus then
                 pcall(UIHandle.SetStatus, StatusLabelText)
             end
+            if os.clock() - LastScanPush > 1 then
+                LastScanPush = os.clock()
+                local hop = GetHopRuntime()
+                if hop and type(hop.GetReport) == 'function' then
+                    local ok, report = pcall(hop.GetReport)
+                    if ok and type(report) == 'table' and UIHandle and UIHandle.SetScanReport then
+                        pcall(UIHandle.SetScanReport, report)
+                    end
+                end
+            end
         end
     end
 
@@ -1331,7 +1510,17 @@ function Core.Start(data, ui, platform, overrides)
         UI = UIHandle,
         Save = SaveConfig,
         Load = LoadConfig,
-        Hop = HopServer,
+        Hop = RequestHop,
+        Scan = ScanTargets,
+        SetAutoHop = SetHopAuto,
+        StopHop = StopHop,
+        GoQuestNPC = function()
+            local quest = FindQuest(GetLevel(), GetSea())
+            return GoQuestNPC(quest)
+        end,
+        StartQuest = function()
+            return StartQuestNow()
+        end,
         GetStatus = function() return StatusLabelText end,
         RefreshUI = function()
             if UIHandle and UIHandle.Refresh then
