@@ -12,6 +12,10 @@
 local Core = {}
 local unpackArgs = table.unpack or unpack
 
+local function V3(x, y, z)
+    return Vector3.new(x, y, z)
+end
+
 local function ClearTable(target)
     for key in pairs(target) do
         target[key] = nil
@@ -38,7 +42,10 @@ local function MergeLoaded(target, source, reference)
         return
     end
     for key, value in pairs(source) do
-        local ref = reference and reference[key] or nil
+        local ref = nil
+        if reference ~= nil then
+            ref = reference[key]
+        end
         if type(ref) == 'table' and type(value) == 'table' then
             if type(target[key]) ~= 'table' then
                 target[key] = {}
@@ -120,6 +127,8 @@ function Core.Start(data, ui, platform, overrides)
     local QuestStage = 'npc'
     local LastQuestRequest = 0
     local LastScanPush = 0
+    local SubmergedTraveling = false
+    local SubmergedTraveled = false
     local UIHandle = nil
 
     local function Connect(signal, fn)
@@ -380,10 +389,26 @@ function Core.Start(data, ui, platform, overrides)
         return 3
     end
 
+    local function GetTeamName()
+        local team = LocalPlayer:FindFirstChild('Team')
+        return team and string.lower(tostring(team.Name)) or 'pirates'
+    end
+
+    local function TeamMatches(quest)
+        if not quest.team then
+            return true
+        end
+        local team = GetTeamName()
+        if string.find(team, 'marine', 1, true) then
+            return quest.team == 'Marines'
+        end
+        return quest.team == 'Pirates'
+    end
+
     local function FindQuest(level, sea)
         local fallback = nil
         for _, entry in ipairs(QUEST_TABLE) do
-            if entry.s == sea then
+            if entry.s == sea and TeamMatches(entry) then
                 fallback = fallback or entry
                 if level <= entry.m then
                     return entry
@@ -391,6 +416,82 @@ function Core.Start(data, ui, platform, overrides)
             end
         end
         return fallback or QUEST_TABLE[#QUEST_TABLE]
+    end
+
+    local function QuestGui()
+        local playerGui = LocalPlayer:FindFirstChild('PlayerGui')
+        local main = playerGui and playerGui:FindFirstChild('Main')
+        return main and main:FindFirstChild('Quest') or nil
+    end
+
+    local function QuestState(questGui)
+        local visible = false
+        local title = ''
+        if not questGui then
+            return visible, title
+        end
+        pcall(function()
+            visible = questGui.Visible == true
+        end)
+        local container = questGui:FindFirstChild('Container')
+        local titleLabel = container and container:FindFirstChild('QuestTitle')
+        titleLabel = titleLabel and titleLabel:FindFirstChild('Title')
+        if titleLabel then
+            pcall(function()
+                title = tostring(titleLabel.Text or '')
+            end)
+        end
+        return visible, title
+    end
+
+    local function QuestMatches(quest, title)
+        if not quest or type(title) ~= 'string' or title == '' then
+            return false
+        end
+        local candidates = { quest.mon, quest.n }
+        for _, name in ipairs(candidates) do
+            if name and name ~= '' and string.find(title, name, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local SUBMERGED_NPC_POSITION = V3(-16269.1016, 29.5177539, 1372.3204)
+    local SUBMERGED_ISLAND_X = 11520.8017578125
+    local SUBMERGED_ISLAND_Z = 9829.513671875
+
+    local function IsInSubmerged()
+        local root = RootPart()
+        if not root then
+            return false
+        end
+        local dx = root.Position.X - SUBMERGED_ISLAND_X
+        local dz = root.Position.Z - SUBMERGED_ISLAND_Z
+        return math.sqrt(dx * dx + dz * dz) < 2000
+    end
+
+    local function SubmarineRemote()
+        local candidates = {
+            ReplicatedStorage:FindFirstChild('Remotes'),
+            ReplicatedStorage:FindFirstChild('Modules'),
+        }
+        for _, folder in ipairs(candidates) do
+            if folder then
+                local direct = folder:FindFirstChild('RFSubmarineWorkerSpeak')
+                if direct then
+                    return direct
+                end
+                local net = folder:FindFirstChild('Net')
+                if net then
+                    local nested = net:FindFirstChild('RFSubmarineWorkerSpeak')
+                    if nested then
+                        return nested
+                    end
+                end
+            end
+        end
+        return nil
     end
 
     local function InstancePosition(instance)
@@ -519,14 +620,68 @@ function Core.Start(data, ui, platform, overrides)
         if not position then
             return false
         end
-        if DistanceTo(position) > 450 then
-            RequestEntranceNear(position)
-            task.wait(0.05)
-        end
         if DistanceTo(position) > 650 then
             return SafeTeleport(position, offsetY)
         end
         return TweenToPosition(position, offsetY)
+    end
+
+    local function GoToExact(position, tolerance, offsetY)
+        if not position then
+            return false
+        end
+        local limit = tolerance or 5
+        for _ = 1, 40 do
+            if not CharacterAlive() then
+                return false
+            end
+            local distance = DistanceTo(position)
+            if distance <= limit then
+                StopTween()
+                return true
+            end
+            if distance > 650 then
+                SafeTeleport(position, offsetY)
+            else
+                TweenToPosition(position, offsetY)
+            end
+            task.wait(0.1)
+        end
+        if DistanceTo(position) <= limit then
+            StopTween()
+            return true
+        end
+        return false
+    end
+
+    local function EnsureSubmerged(level, sea)
+        if level < 2600 or sea ~= 3 or SubmergedTraveled or SubmergedTraveling or IsInSubmerged() then
+            return false
+        end
+        SubmergedTraveling = true
+        if GoToExact(SUBMERGED_NPC_POSITION, 5, 2) then
+            task.wait(0.5)
+            if DistanceTo(SUBMERGED_NPC_POSITION) <= 5 then
+                local remote = SubmarineRemote()
+                if remote then
+                    pcall(function()
+                        remote:InvokeServer('TravelToSubmergedIsland')
+                    end)
+                end
+            end
+            for _ = 1, 100 do
+                if IsInSubmerged() then
+                    break
+                end
+                task.wait(0.1)
+            end
+            if IsInSubmerged() then
+                SubmergedTraveled = true
+                Notify('Submerged island reached')
+            end
+        end
+        SubmergedTraveling = false
+        return SubmergedTraveled
     end
 
     local function EquipWeapon()
@@ -712,7 +867,7 @@ function Core.Start(data, ui, platform, overrides)
             end
         end
         local distance = math.max(Config.AttackDistance or 65, Config.KillRadius or 0)
-        local primary, hits = CollectHits(distance, true)
+        local primary = CollectHits(distance, true)
 
         if tip == 'Blox Fruit' then
             local leftClick = tool:FindFirstChild('LeftClickRemote')
@@ -734,7 +889,7 @@ function Core.Start(data, ui, platform, overrides)
                 RefreshCombatRemotes()
                 if Combat.ShootGun then
                     pcall(function()
-                        Combat.ShootGun:FireServer(primary.Position)
+                        Combat.ShootGun:FireServer(primary.Position, { [1] = primary })
                     end)
                 end
                 local remoteEvent = tool:FindFirstChild('RemoteEvent')
@@ -759,7 +914,7 @@ function Core.Start(data, ui, platform, overrides)
             end
             if Combat.RegisterHit then
                 pcall(function()
-                    Combat.RegisterHit:FireServer(primary, hits)
+                    Combat.RegisterHit:FireServer(primary, {})
                 end)
             end
             Combat.Debounce = now
@@ -1160,7 +1315,21 @@ function Core.Start(data, ui, platform, overrides)
         if not quest then
             return ''
         end
-        return tostring(quest.q) .. ':' .. tostring(quest.step) .. ':' .. tostring(quest.n)
+        return tostring(quest.q) .. ':' .. tostring(quest.step) .. ':'
+            .. tostring(quest.mon or quest.n) .. ':' .. tostring(quest.team or '')
+    end
+
+    local function AbandonQuestNow()
+        if os.clock() - LastQuestRequest < 0.5 then
+            return false
+        end
+        LastQuestRequest = os.clock()
+        local ok = Comm('AbandonQuest')
+        if ok then
+            ActiveQuestKey = nil
+            QuestStage = 'npc'
+        end
+        return ok
     end
 
     local function StartQuestNow(quest)
@@ -1176,7 +1345,7 @@ function Core.Start(data, ui, platform, overrides)
         if ok then
             ActiveQuestKey = QuestKey(quest)
             QuestStage = 'mob'
-            Notify('Quest started: ' .. tostring(quest.n))
+            Notify('Quest started: ' .. tostring(quest.mon or quest.n))
         end
         return ok
     end
@@ -1193,8 +1362,7 @@ function Core.Start(data, ui, platform, overrides)
         end
         ActiveQuestKey = QuestKey(quest)
         QuestStage = 'npc'
-        RequestEntranceNear(npcPosition)
-        return SmartGoTo(npcPosition, 3)
+        return GoToExact(npcPosition, 5, 2)
     end
 
     local function GoQuestMob(quest)
@@ -1202,8 +1370,104 @@ function Core.Start(data, ui, platform, overrides)
         if not quest or not quest.mob then
             return false
         end
-        RequestEntranceNear(quest.mob)
-        return SmartGoTo(quest.mob, Config.FarmDistance)
+        return GoToExact(quest.mob, 8, math.max(Config.FarmDistance, 5))
+    end
+
+    local function NormalizeMobName(name)
+        local raw = tostring(name or '')
+        return (raw:gsub('%s*%[Lv%.%s*%d+%]%s*$', ''))
+    end
+
+    local function FindEnemyExact(name)
+        local wanted = NormalizeMobName(name)
+        if wanted == '' then
+            return nil
+        end
+        local folder = Workspace:FindFirstChild('Enemies')
+        if not folder then
+            return nil
+        end
+        local root = RootPart()
+        local origin = root and root.Position or V3(0, 0, 0)
+        local best = nil
+        local bestDistance = math.huge
+        local scanned = 0
+        for _, enemy in ipairs(folder:GetChildren()) do
+            scanned = scanned + 1
+            if scanned > 400 then
+                break
+            end
+            local humanoid = enemy:FindFirstChildOfClass('Humanoid')
+                or enemy:FindFirstChild('Humanoid')
+            if humanoid and humanoid.Health > 0 and NormalizeMobName(enemy.Name) == wanted then
+                local cf = GetInstanceCFrame(enemy)
+                if cf then
+                    local distance = (cf.Position - origin).Magnitude
+                    if distance < bestDistance then
+                        bestDistance = distance
+                        best = enemy
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    local function BringMobsNear(position, targetName, limit)
+        if not position then
+            return
+        end
+        local folder = Workspace:FindFirstChild('Enemies')
+        if not folder then
+            return
+        end
+        local wanted = NormalizeMobName(targetName)
+        local moved = 0
+        local cap = limit or 5
+        for _, enemy in ipairs(folder:GetChildren()) do
+            if moved >= cap then
+                break
+            end
+            if NormalizeMobName(enemy.Name) == wanted then
+                local humanoid = enemy:FindFirstChildOfClass('Humanoid')
+                    or enemy:FindFirstChild('Humanoid')
+                local part = enemy:FindFirstChild('HumanoidRootPart')
+                    or enemy:FindFirstChildOfClass('BasePart')
+                if humanoid and humanoid.Health > 0 and part and part.Position then
+                    if (part.Position - position).Magnitude <= 300 then
+                        pcall(function()
+                            part.CFrame = CFrame.new(position)
+                            humanoid.WalkSpeed = 0
+                            humanoid.JumpPower = 0
+                            if part.AssemblyLinearVelocity then
+                                part.AssemblyLinearVelocity = V3(0, 0, 0)
+                            end
+                        end)
+                        moved = moved + 1
+                    end
+                end
+            end
+        end
+    end
+
+    local function AttackTarget(enemy)
+        local cf = GetInstanceCFrame(enemy)
+        if not cf then
+            return false
+        end
+        local height = math.max(Config.FarmDistance, 5)
+        local attackPosition = cf.Position + V3(0, height, 0)
+        if DistanceTo(attackPosition) > 8 then
+            if DistanceTo(attackPosition) > 650 then
+                SafeTeleport(attackPosition, 0)
+            else
+                TweenToCF(CFrame.new(attackPosition), 0)
+            end
+        end
+        BringMobsNear(cf.Position, enemy.Name, 5)
+        EquipWeapon()
+        AutoClick()
+        return true
     end
 
     local function FarmTick()
@@ -1215,6 +1479,9 @@ function Core.Start(data, ui, platform, overrides)
         local sea = GetSea()
         local quest = FindQuest(level, sea)
         local key = QuestKey(quest)
+        local selectedMonster = Config.SelectedMonster
+        local autoSelected = selectedMonster == 'Auto' or selectedMonster == '' or selectedMonster == nil
+        local wantsQuest = Config.AutoQuest or (Config.AutoFarm and autoSelected)
 
         if key ~= ActiveQuestKey then
             ActiveQuestKey = key
@@ -1222,57 +1489,41 @@ function Core.Start(data, ui, platform, overrides)
             LastQuestRequest = 0
         end
 
-        if Config.AutoQuest and quest and QuestStage == 'npc' then
-            local npcPosition = QuestNpcPosition(quest)
-            if not npcPosition then
-                Busy = false
-                return
-            end
-            if DistanceTo(npcPosition) > math.max(Config.FarmDistance, 5) + 2 then
-                RequestEntranceNear(npcPosition)
-                SmartGoTo(npcPosition, 3)
-            else
-                StopTween()
-                if os.clock() - LastQuestRequest > 1 then
+        if Config.AutoFarm or Config.AutoQuest then
+            EnsureSubmerged(level, sea)
+        end
+
+        local questGui = QuestGui()
+        local questVisible, questTitle = QuestState(questGui)
+        if questVisible and questTitle ~= '' and quest and not QuestMatches(quest, questTitle) then
+            AbandonQuestNow()
+            questVisible = false
+            task.wait(0.15)
+        end
+
+        if wantsQuest and quest and not questVisible then
+            if GoQuestNPC(quest) then
+                task.wait(0.1)
+                local npcPosition = QuestNpcPosition(quest)
+                if npcPosition and DistanceTo(npcPosition) <= 5 then
                     StartQuestNow(quest)
                 end
-                QuestStage = 'mob'
             end
             Busy = false
             return
         end
 
-        local targetName = Config.SelectedMonster
-        if targetName == 'Auto' or targetName == '' then
-            targetName = quest and quest.n or ''
-        end
-        local enemy = FindEnemy(targetName)
+        local targetName = autoSelected and (quest and (quest.mon or quest.n) or '') or selectedMonster
+        local enemy = FindEnemyExact(targetName)
         if enemy then
             LastEnemySeen = os.clock()
-            local cf = GetInstanceCFrame(enemy)
-            if cf then
-                if DistanceTo(cf.Position) > 450 then
-                    RequestEntranceNear(cf.Position)
-                    task.wait(0.05)
-                end
-                if DistanceTo(cf.Position) > 650 then
-                    SafeTeleport(cf.Position, Config.FarmDistance)
-                else
-                    TweenToCF(cf, Config.FarmDistance)
-                end
+            AttackTarget(enemy)
+        elseif quest and (Config.AutoFarm or Config.AutoQuest) then
+            if GoQuestMob(quest) then
                 task.wait(0.12)
-                AttackBurst()
+                EquipWeapon()
                 AutoClick()
             end
-        elseif quest and (Config.AutoFarm or Config.AutoQuest) then
-            if Config.AutoQuest and os.clock() - LastQuestRequest > 5 then
-                StartQuestNow(quest)
-            end
-            RequestEntranceNear(quest.mob)
-            SmartGoTo(quest.mob, Config.FarmDistance)
-            task.wait(0.2)
-            AttackBurst()
-            AutoClick()
             if Config.HopOnEmpty and os.clock() - LastEnemySeen > 12 then
                 MaybeHop('farm target missing')
             end
@@ -1290,25 +1541,19 @@ function Core.Start(data, ui, platform, overrides)
             LastEnemySeen = os.clock()
             local cf = GetInstanceCFrame(boss)
             if cf then
-                if DistanceTo(cf.Position) > 450 then
-                    RequestEntranceNear(cf.Position)
-                    task.wait(0.05)
-                end
-                if DistanceTo(cf.Position) > 650 then
-                    SafeTeleport(cf.Position, Config.FarmDistance)
+                local attackPosition = cf.Position + V3(0, math.max(Config.FarmDistance, 6), 0)
+                if DistanceTo(attackPosition) > 650 then
+                    SafeTeleport(attackPosition, 0)
                 else
-                    TweenToCF(cf, Config.FarmDistance)
+                    TweenToCF(CFrame.new(attackPosition), 0)
                 end
                 task.wait(0.12)
-                AttackBurst()
+                EquipWeapon()
                 AutoClick()
             end
         else
             local position = NearestBossPosition()
             if position then
-                if DistanceTo(position) > 450 then
-                    RequestEntranceNear(position)
-                end
                 SmartGoTo(position, math.max(Config.FarmDistance, 6))
             end
             if Config.HopOnEmpty and os.clock() - LastEnemySeen > 8 then
