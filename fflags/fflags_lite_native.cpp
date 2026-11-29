@@ -598,7 +598,12 @@ DWORD WINAPI injectThread(LPVOID) {
     } else postLog("[client] Roblox no corriendo; se escribe la ultima version instalada");
 
     std::wstring vdir = chosenVersionDir(client);
-    if (vdir.empty()) { postLog("[error] no hay carpeta version-... instalada"); PostMessageW(g_hwnd, WM_DONE, 0, 0); return 0; }
+    if (vdir.empty()) {
+        postLog("[error] no hay carpeta version-... instalada");
+        g_status = "error - revisa el log";
+        PostMessageW(g_hwnd, WM_DONE, 0, 0);
+        return 0;
+    }
     postLog("[version] " + wideToUtf8(vdir));
 
     int writes = 0;
@@ -613,20 +618,32 @@ DWORD WINAPI injectThread(LPVOID) {
 
     std::string dump, url;
     err = fetchDump(dump, url);
-    if (!err.empty()) { postLog("[offsets] error: " + err); PostMessageW(g_hwnd, WM_DONE, 0, 0); return 0; }
+    if (!err.empty()) {
+        postLog("[offsets] error: " + err);
+        g_status = "error - revisa el log";
+        PostMessageW(g_hwnd, WM_DONE, 0, 0);
+        return 0;
+    }
     RvaMap map = parseRvas(dump);
     std::string dv = dumpVersion(dump);
     postLog("[offsets] " + url + " build=" + dv + " rvas=" + std::to_string(map.count));
-    if (client.version.empty() || dv != client.version) {
+
+    int liveApplied = -1;
+    if (!client.pid || !client.base) {
+        postLog("[live] OMITIDO: Roblox no esta corriendo; abre Roblox y vuelve a INYECTAR");
+    } else if (client.version.empty() || dv != client.version) {
         postLog("[live] OMITIDO: dump " + dv + " != cliente " + (client.version.empty() ? "desconocido" : client.version));
     } else {
         std::vector<std::string> lines;
-        int applied = applyLiveFlags(client, map, lines);
+        liveApplied = applyLiveFlags(client, map, lines);
         for (const auto& line : lines) postLog(line);
-        postLog("[live] " + std::to_string(applied) + "/" + std::to_string(sizeof(kLiveFlags) / sizeof(kLiveFlags[0])) + " bypass aplicados");
+        postLog("[live] " + std::to_string(liveApplied) + "/" + std::to_string(sizeof(kLiveFlags) / sizeof(kLiveFlags[0])) + " bypass aplicados");
     }
 
-    g_status = writes ? "listo - reinicia Roblox para el JSON" : "error - revisa el log";
+    if (writes && liveApplied > 0) g_status = "listo - JSON + live aplicados";
+    else if (writes && liveApplied == 0) g_status = "listo - live sin cambios; revisa el log";
+    else if (writes) g_status = "listo - abre Roblox y vuelve a INYECTAR";
+    else g_status = "error - revisa el log";
     postLog("[done] " + g_status);
     PostMessageW(g_hwnd, WM_DONE, 0, 0);
     return 0;
