@@ -1,0 +1,21 @@
+{
+  "source": "https://jjandrade.edu.ec/personal/personal",
+  "api": "https://jjandrade.edu.ec/api-personal",
+  "pulled": "2026-12-08",
+  "staff_total": 115,
+  "activo_field_true": 0,
+  "password_field_nonempty": 0,
+  "courses_with_distribution": 63,
+  "distribution_rows": 605,
+  "role_counts": {
+    "ROLE_DOCENTE": 112,
+    "ROLE_VICERRECTOR": 2,
+    "ROLE_INSPECTOR": 1,
+    "ROLE_RECTOR": 2,
+    "ROLE_SECRETARIA": 2,
+    "ROLE_SUBINSPECTOR": 1,
+    "ROLE_COORDINADOR_PPE": 1
+  },
+  "courses_estructura": 67,
+  "distribucionmateria_rows": 675
+}

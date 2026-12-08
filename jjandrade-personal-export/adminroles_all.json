@@ -1,0 +1,1 @@
+{"response":200,"data":[{"id":1,"nombre":"ROLE_ADMINISTRADOR"},{"id":9,"nombre":"ROLE_COORDINADOR_PPE"},{"id":3,"nombre":"ROLE_DOCENTE"},{"id":7,"nombre":"ROLE_ESTUDIANTE"},{"id":4,"nombre":"ROLE_INSPECTOR"},{"id":8,"nombre":"ROLE_RECTOR"},{"id":2,"nombre":"ROLE_SECRETARIA"},{"id":5,"nombre":"ROLE_SUBINSPECTOR"},{"id":6,"nombre":"ROLE_VICERRECTOR"}]}

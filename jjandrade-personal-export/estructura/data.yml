@@ -1,0 +1,15 @@
+url_server:                https://jjandrade.edu.ec
+url_inicio:                /inicio
+url_inicio_v1:             /v1
+api_v1:                    api-v1
+api_reportes:             api-reportes
+api_procesos:             api-procesos
+api_ppe:                  api-ppe
+api_periodo:              api-periodo
+api_administracion:       api-administracion
+api_calificaciones:       api-calificaciones
+api_distribucionmateria:  api-distribucionmateria
+api_personal:             api-personal
+api_organizacionperiodo:  api-organizacionperiodo
+api_estudiante:           api-estudiante
+api_solicitudes:          api-solicitudes

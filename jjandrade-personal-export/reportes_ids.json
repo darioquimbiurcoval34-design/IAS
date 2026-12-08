@@ -1,0 +1,18 @@
+{
+  "source": "https://jjandrade.edu.ec/v1/assets/reportes-D5iKAwFZ.js",
+  "note": "enum interno de la pagina de reportes (Object.freeze j)",
+  "reportes": [
+    { "id": 0,  "key": "rendimiento",           "nombre": "Rendimiento" },
+    { "id": 1,  "key": "rendimientoconcentrado","nombre": "Rendimiento concentrado" },
+    { "id": 2,  "key": "conducta",              "nombre": "Conducta" },
+    { "id": 3,  "key": "notasppe",              "nombre": "Notas PPE" },
+    { "id": 4,  "key": "libretacurso",          "nombre": "Libreta de curso" },
+    { "id": 5,  "key": "informe",               "nombre": "Informe" },
+    { "id": 6,  "key": "listaestudiantes",      "nombre": "Lista de estudiantes" },
+    { "id": 7,  "key": "matricula",             "nombre": "Matriculas de estudiantes" },
+    { "id": 8,  "key": "conteomatricula",       "nombre": "Conteo de matricula" },
+    { "id": 9,  "key": "certificadopromocion",  "nombre": "Certificados de promocion" },
+    { "id": 10, "key": "posicionfinal",         "nombre": "Posicion final" },
+    { "id": 11, "key": "promediocurso",         "nombre": "Promedio de curso" }
+  ]
+}
