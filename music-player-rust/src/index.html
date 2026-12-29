@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sonora</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <aside class="sidebar">
+        <div class="brand"><span class="brand-mark">S</span><span>SONORA</span></div>
+        <nav>
+          <button class="nav-item active" data-view="home"><span>⌂</span> Inicio</button>
+          <button class="nav-item" data-view="library"><span>▦</span> Biblioteca</button>
+          <button class="nav-item" data-view="favorites"><span>♥</span> Favoritos</button>
+          <button class="nav-item" data-view="search"><span>⌕</span> Buscar</button>
+        </nav>
+        <div class="sidebar-heading"><span>PLAYLISTS</span><button id="newPlaylist" title="Nueva playlist">＋</button></div>
+        <div id="playlistList" class="playlist-list"></div>
+      </aside>
+
+      <section class="content">
+        <header class="topbar">
+          <div class="window-controls"><i></i><i></i><i></i></div>
+          <label class="search"><span>⌕</span><input id="searchInput" type="search" placeholder="Buscar canción, artista o álbum" /></label>
+          <button id="connectGoogle" class="secondary"><span class="provider-mark google">G</span> Google</button>
+          <button id="connectSpotify" class="secondary"><span class="provider-mark spotify">●</span> Spotify</button>
+          <button id="addFolder" class="primary"><span>＋</span> Añadir música</button>
+        </header>
+
+        <div class="view" id="homeView">
+          <section class="hero">
+            <div class="hero-copy">
+              <p class="eyebrow">TU MÚSICA</p>
+              <h1>Buenas tardes</h1>
+              <p id="librarySummary">Escaneando biblioteca...</p>
+            </div>
+            <div class="hero-art" id="heroArt"><span>♪</span></div>
+          </section>
+
+          <section>
+            <div class="section-title"><h2>Recientes</h2><button id="viewAllLibrary">Ver todo</button></div>
+            <div id="recentGrid" class="card-grid"></div>
+          </section>
+
+          <section>
+            <div class="section-title"><h2>Creado para ti</h2></div>
+            <div id="mixGrid" class="card-grid compact"></div>
+          </section>
+        </div>
+
+        <div class="view hidden" id="libraryView">
+          <div class="library-head"><div><p class="eyebrow">COLECCIÓN</p><h1>Biblioteca</h1></div><button id="libraryPlay" class="round-primary">▶</button></div>
+          <div class="library-table"><div class="table-head"><span>#</span><span>TÍTULO</span><span>ÁLBUM</span><span>⌁</span></div><div id="trackList"></div></div>
+        </div>
+
+        <div class="view hidden" id="favoritesView"><div class="library-head"><div><p class="eyebrow">GUARDADO</p><h1>Favoritos</h1></div></div><div id="favoriteList" class="library-table"></div></div>
+        <div class="view hidden" id="searchView"><div class="library-head"><div><p class="eyebrow">RESULTADOS</p><h1 id="searchTitle">Buscar</h1></div></div><div id="searchList" class="library-table"></div></div>
+      </section>
+    </main>
+
+    <footer class="player-bar">
+      <div class="now-playing"><div class="mini-cover" id="miniCover">♪</div><div><strong id="nowTitle">Nada reproduciendo</strong><small id="nowArtist">Añade música para comenzar</small></div><button id="favoriteCurrent" class="icon-button">♡</button></div>
+      <div class="transport">
+        <div class="transport-buttons"><button id="shuffleBtn" class="icon-button">⇄</button><button id="previousBtn" class="icon-button">|◀</button><button id="playBtn" class="play-button">▶</button><button id="nextBtn" class="icon-button">▶|</button><button id="repeatBtn" class="icon-button">↻</button></div>
+        <div class="progress-row"><span id="elapsed">0:00</span><input id="progress" type="range" min="0" max="1000" value="0" /><span id="duration">0:00</span></div>
+      </div>
+      <div class="volume"><button id="muteBtn" class="icon-button">🔊</button><input id="volume" type="range" min="0" max="100" value="80" /><button id="queueBtn" class="icon-button">☰</button></div>
+    </footer>
+
+    <audio id="audio"></audio>
+    <div id="dropOverlay" class="drop-overlay"><span>Soltar archivos de audio</span></div>
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>
